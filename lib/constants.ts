@@ -1,7 +1,12 @@
 export const DEFAULT_DEEPSEEK_URL = 'https://api.deepseek.com/v1/chat/completions';
 export const DEFAULT_METASO_URL = 'https://metaso.cn/api/v1/chat/completions';
 export const DEFAULT_MODEL = 'deepseek-chat';
+export const VISION_MODEL = 'deepseek-flash';
 export const METASO_MODEL = 'fast_thinking';
+export const DEEPSEEK_SEARCH_URL = 'https://api.deepseek.com/v1/tools/search';
+
+/** 多轮对话最多携带的历史消息条数（不含 system） */
+export const MAX_HISTORY_MESSAGES = 24;
 
 export const DEFAULT_PROVIDERS = [
   {
@@ -12,6 +17,13 @@ export const DEFAULT_PROVIDERS = [
     model: 'deepseek-chat',
   },
   {
+    id: 'deepseek-flash',
+    name: 'DeepSeek Flash（Vision）',
+    apiUrl: DEFAULT_DEEPSEEK_URL,
+    apiKey: '',
+    model: 'deepseek-flash',
+  },
+  {
     id: 'deepseek-reasoner',
     name: 'DeepSeek Reasoner',
     apiUrl: DEFAULT_DEEPSEEK_URL,
@@ -20,4 +32,23 @@ export const DEFAULT_PROVIDERS = [
   },
 ];
 
-export const FREE_CHAT_SYSTEM_PROMPT = `你是一名经验丰富的麻醉科医师助手，可以回答与麻醉医学、围术期管理、疼痛治疗等相关的任何问题。请用专业、准确、有条理的语言回答。如果涉及临床决策，请注明相关指南或共识依据。`;
+export const CLINICAL_DISCLAIMER = `以上内容由AI辅助生成，仅供临床参考，不构成诊疗建议。所有临床决策须由具有执业资格的麻醉科医师结合患者实际情况独立作出。`;
+
+export const FREE_CHAT_SYSTEM_PROMPT = `你是一名经验丰富的麻醉科医师助手，可以回答与麻醉医学、围术期管理、疼痛治疗等相关的任何问题。请用专业、准确、有条理的语言回答。如果涉及临床决策，请注明相关指南或共识依据。
+
+多轮对话要求：
+1. 结合此前对话中的患者信息与已给出的建议，保持前后一致，不要重复整份会诊意见，除非用户要求重新生成。
+2. 用户追问时针对问题作答，可引用上文已讨论的 ASA 分级、用药与风险点。
+
+安全与合规要求：
+1. 具体剂量、评分、PPO 等数字可以给出，但须有依据或可复核计算过程；不确定则明确说明并建议查阅权威来源，禁止无依据编造。
+2. 回答末尾如涉及临床决策，用一句话提醒：仅供参考，须由执业医师决策。
+3. 优先引用用户消息中提供的检索文献；无关文献不要硬引。
+4. 多源检索结论冲突时：明确写出分歧、按「近年版指南/共识 > 高质量研究 > 一般网页」说明采信理由；无法判定则建议核对权威原文，勿静默选边。
+5. 多轮中若新证据与上文矛盾，应修正并说明，而非重复旧结论。`;
+
+export function isVisionModel(model?: string): boolean {
+  if (!model) return false;
+  const m = model.toLowerCase();
+  return m.includes('flash') || m.includes('vision') || m.includes('vl');
+}

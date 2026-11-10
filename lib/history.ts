@@ -3,7 +3,22 @@ import { Conversation, ChatMessage, ChatMode } from './types';
 const HISTORY_KEY = 'anesthesia-assistant-history';
 const MAX_CONVERSATIONS = 100;
 
-// --- Read / Write ---
+/** 持久化前去掉 base64 图片，OCR 文本已在 content 中，避免撑爆 localStorage */
+export function stripImagesForStorage(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => {
+    if (!m.images?.length) return m;
+    const { images: _omit, ...rest } = m;
+    void _omit;
+    return rest;
+  });
+}
+
+function sanitizeConversation(conv: Conversation): Conversation {
+  return {
+    ...conv,
+    messages: stripImagesForStorage(conv.messages),
+  };
+}
 
 function readAll(): Conversation[] {
   if (typeof window === 'undefined') return [];
@@ -20,10 +35,42 @@ function readAll(): Conversation[] {
 
 function writeAll(conversations: Conversation[]): void {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(conversations.slice(0, MAX_CONVERSATIONS)));
-}
+  const payload = conversations.slice(0, MAX_CONVERSATIONS).map(sanitizeConversation);
 
-// --- Public API ---
+  const tryWrite = (list: Conversation[]) => {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+  };
+
+  try {
+    tryWrite(payload);
+  } catch (err) {
+    // QuotaExceeded：逐步丢掉最旧会话再试
+    const isQuota =
+      err instanceof DOMException &&
+      (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED');
+    if (!isQuota) {
+      console.warn('[History] 写入失败:', err);
+      return;
+    }
+    let list = payload;
+    while (list.length > 1) {
+      list = list.slice(0, Math.max(1, Math.floor(list.length / 2)));
+      try {
+        tryWrite(list);
+        console.warn(`[History] 存储空间不足，已裁剪至 ${list.length} 条会话`);
+        return;
+      } catch {
+        /* continue shrinking */
+      }
+    }
+    try {
+      tryWrite(list.slice(0, 1));
+    } catch {
+      localStorage.removeItem(HISTORY_KEY);
+      console.warn('[History] 存储空间严重不足，已清空历史');
+    }
+  }
+}
 
 export function listConversations(): Conversation[] {
   return readAll().sort((a, b) => b.updatedAt - a.updatedAt);
@@ -35,11 +82,12 @@ export function getConversation(id: string): Conversation | undefined {
 
 export function saveConversation(conv: Conversation): void {
   const all = readAll();
-  const idx = all.findIndex((c) => c.id === conv.id);
+  const sanitized = sanitizeConversation(conv);
+  const idx = all.findIndex((c) => c.id === sanitized.id);
   if (idx >= 0) {
-    all[idx] = conv;
+    all[idx] = sanitized;
   } else {
-    all.unshift(conv);
+    all.unshift(sanitized);
   }
   writeAll(all);
 }
@@ -58,8 +106,6 @@ export function clearAllConversations(): void {
   localStorage.removeItem(HISTORY_KEY);
 }
 
-// --- Helpers ---
-
 export function createConversation(mode: ChatMode): Conversation {
   return {
     id: Date.now().toString() + Math.random().toString(36).slice(2, 8),
@@ -71,16 +117,34 @@ export function createConversation(mode: ChatMode): Conversation {
   };
 }
 
-export function generateTitle(messages: ChatMessage[]): string {
+/** 从首条用户消息提取可读标题（优先病例首句，跳过 OCR 指令噪声） */
+export function generateTitle(messages: ChatMessage[], maxLen = 48): string {
   const firstUser = messages.find((m) => m.role === 'user');
   if (!firstUser) return '新对话';
-  // Strip file markers and take first 30 chars
   const text = firstUser.content
     .replace(/\[患者资料\]\s*/g, '')
     .replace(/\[用户输入\]\s*/g, '')
     .replace(/\[文件:.*?\]/g, '')
-    .replace(/\[图片:.*?\]/g, '')
+    .replace(/\[图片[^\]]*\]/g, '')
+    .replace(/\[图片OCR:[^\]]*\]/g, '')
+    .replace(/\[PDF提取:[^\]]*\]/g, '')
     .trim();
   if (!text) return '新对话';
-  return text.length > 30 ? text.slice(0, 30) + '...' : text;
+
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  const noise =
+    /我们需要回答用户|需要提取图片|需要仔细读图|按原文排列|只输出提取|图片有蓝色背景|文本内容大概|需要确认细节/;
+  const clinical =
+    lines.find(
+      (l) =>
+        !noise.test(l) &&
+        ( /患者|拟行|主诉|岁/.test(l) || (l.length >= 12 && !/^[-*•]/.test(l)) )
+    ) || lines.find((l) => !noise.test(l)) || lines[0] || text;
+
+  if (clinical.length <= maxLen) return clinical;
+  return clinical.slice(0, maxLen).replace(/[，,。.；;：:\s]+$/u, '') + '…';
 }

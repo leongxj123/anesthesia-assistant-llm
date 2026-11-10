@@ -10,7 +10,8 @@ export interface StreamCallbacks {
 
 export async function parseSSEStream(
   response: Response,
-  callbacks: StreamCallbacks
+  callbacks: StreamCallbacks,
+  signal?: AbortSignal
 ) {
   const reader = response.body?.getReader();
   if (!reader) {
@@ -20,9 +21,33 @@ export async function parseSSEStream(
 
   const decoder = new TextDecoder();
   let buffer = '';
+  let finished = false;
+
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    callbacks.onDone();
+  };
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      finish();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
 
   try {
     while (true) {
+      if (signal?.aborted) {
+        finish();
+        return;
+      }
+
       const { done, value } = await reader.read();
       if (done) break;
 
@@ -37,7 +62,7 @@ export async function parseSSEStream(
 
         const data = trimmed.slice(5).trim();
         if (data === '[DONE]') {
-          callbacks.onDone();
+          finish();
           return;
         }
 
@@ -46,33 +71,29 @@ export async function parseSSEStream(
           const choice = parsed.choices?.[0];
           if (!choice) continue;
 
-          // Handle Metaso citations (in delta.citations)
           if (choice.delta?.citations && callbacks.onCitations) {
             callbacks.onCitations(
-              choice.delta.citations.map((c: { title?: string; link?: string; date?: string; authors?: string[] }) => ({
-                title: c.title || '',
-                link: c.link || '',
-                date: c.date,
-                authors: c.authors,
-              }))
+              choice.delta.citations.map(
+                (c: { title?: string; link?: string; date?: string; authors?: string[] }) => ({
+                  title: c.title || '',
+                  link: c.link || '',
+                  date: c.date,
+                  authors: c.authors,
+                })
+              )
             );
           }
 
-          // Handle Metaso highlights (skip)
-
-          // Handle reasoning content (DeepSeek reasoner / Metaso)
           if (choice.delta?.reasoning_content && callbacks.onReasoning) {
             callbacks.onReasoning(choice.delta.reasoning_content);
           }
 
-          // Handle regular content
           if (choice.delta?.content) {
             callbacks.onContent(choice.delta.content);
           }
 
-          // Handle finish
-          if (choice.finish_reason === 'stop') {
-            callbacks.onDone();
+          if (choice.finish_reason === 'stop' || choice.finish_reason === 'tool_calls') {
+            finish();
             return;
           }
         } catch {
@@ -80,10 +101,19 @@ export async function parseSSEStream(
         }
       }
     }
-    callbacks.onDone();
+    finish();
   } catch (err) {
+    if (signal?.aborted) {
+      finish();
+      return;
+    }
     callbacks.onError(err instanceof Error ? err.message : '流解析错误');
   } finally {
-    reader.releaseLock();
+    if (signal) signal.removeEventListener('abort', onAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      /* already canceled */
+    }
   }
 }

@@ -1,19 +1,21 @@
 import { Citation } from './types';
+import { dedupeCitationsByUrl, isJunkCitation } from './citation-quality';
 
 /**
  * Medical term mapping: Chinese terms → related Chinese & English keywords
  * Used for both relevance scoring and PubMed query construction
  */
 const MEDICAL_TERM_MAP: Record<string, string[]> = {
-  // Diagnoses
   '高血压': ['高血压', '血压', 'hypertension', 'blood pressure'],
   '糖尿病': ['糖尿病', '血糖', '胰岛素', 'diabetes', 'insulin', 'glucose'],
   '冠心病': ['冠心病', '冠脉', '心肌梗', '支架', 'coronary', 'CAD', 'stent'],
   '心衰': ['心衰', '心力衰竭', '射血分数', 'heart failure', 'LVEF', 'HFrEF'],
   '房颤': ['房颤', '心房颤动', 'atrial fibrillation', 'AF'],
-  'COPD': ['COPD', '慢阻肺', '慢性阻塞', '肺功能', 'chronic obstructive', 'pulmonary'],
-  '慢阻肺': ['COPD', '慢阻肺', '慢性阻塞', '肺功能', 'chronic obstructive', 'pulmonary'],
+  'COPD': ['COPD', '慢阻肺', '慢性阻塞', '肺功能', 'chronic obstructive', 'pulmonary', 'FEV1', 'DLCO'],
+  '慢阻肺': ['COPD', '慢阻肺', '慢性阻塞', '肺功能', 'chronic obstructive', 'pulmonary', 'FEV1', 'DLCO'],
   '哮喘': ['哮喘', '支气管痉挛', 'asthma', 'bronchospasm'],
+  '肺癌': ['肺癌', 'lung cancer', 'pulmonary resection', 'lobectomy', '肺叶'],
+  '肺叶': ['肺叶', 'lobectomy', 'lung resection', 'pulmonary resection'],
   '脑梗': ['脑梗', '脑卒中', '脑缺血', 'stroke', 'cerebral infarction'],
   '肝硬化': ['肝硬化', '肝功能', 'cirrhosis', 'liver'],
   '肾功能不全': ['肾功能', '透析', '肌酐', 'renal', 'kidney', 'CKD', 'dialysis'],
@@ -26,6 +28,10 @@ const MEDICAL_TERM_MAP: Record<string, string[]> = {
   '贫血': ['贫血', '血红蛋白', 'anemia', 'hemoglobin'],
   '血小板减少': ['血小板', 'thrombocytopenia', 'platelet'],
   '凝血': ['凝血', '出血', 'coagulation', 'bleeding', 'hemostasis'],
+  '抗凝': ['抗凝', 'anticoagulation', 'anticoagulant', 'warfarin', '肝素', 'DOAC'],
+  '华法林': ['华法林', 'warfarin', 'INR', '抗凝', 'anticoagulation', 'VKA'],
+  '髋关节': ['髋关节', '髋置换', '全髋', 'hip arthroplasty', 'THA', 'hip replacement'],
+  '抗血小板': ['抗血小板', 'antiplatelet', 'aspirin', 'clopidogrel', 'DAPT'],
   '肥胖': ['肥胖', 'BMI', 'obesity', 'obese'],
   '困难气道': ['困难气道', '气管插管', 'difficult airway', 'intubation'],
   '过敏': ['过敏', '变态反应', 'allergy', 'anaphylaxis'],
@@ -40,70 +46,130 @@ const MEDICAL_TERM_MAP: Record<string, string[]> = {
   '气胸': ['气胸', 'pneumothorax'],
   '红斑狼疮': ['红斑狼疮', '狼疮', 'SLE', 'lupus'],
   '强直性脊柱炎': ['强直性脊柱炎', '强直', 'ankylosing spondylitis'],
-
-  // Procedures
-  '手术': ['手术', '术', 'surgery', 'operation', 'surgical'],
-  '切除': ['切除', '切除术', 'resection', 'excision', '-ectomy'],
-  '置换': ['置换', 'replacement', 'arthroplasty'],
   '腔镜': ['腔镜', '腹腔镜', '胸腔镜', 'laparoscop', 'thoracoscop'],
+  '胸腔镜': ['胸腔镜', 'VATS', 'thoracoscop'],
   '剖宫产': ['剖宫产', '剖腹产', 'cesarean', 'C-section'],
   '骨折': ['骨折', 'fracture'],
-
-  // General anesthesia terms (always relevant)
   '麻醉': ['麻醉', 'anesthesia', 'anaesthesia', 'anesthetic'],
   '围术期': ['围术期', 'perioperative'],
   '术前': ['术前', 'preoperative'],
-  '术后': ['术后', 'postoperative'],
+  '术后': ['术后', 'postoperative', 'PPC', 'pulmonary complication'],
   '气管插管': ['气管插管', '插管', 'intubation', 'airway'],
   '镇痛': ['镇痛', 'analgesia', 'pain management'],
+  '单肺通气': ['单肺通气', 'OLV', 'one-lung'],
+  '肺功能': ['肺功能', 'FEV1', 'FVC', 'DLCO', 'spirometry', 'pulmonary function'],
 };
 
-/**
- * Extract key medical terms from user input.
- * Returns a flat list of all related terms (Chinese + English) for matching.
- */
+/** 泛化词：单独命中不足以证明相关 */
+const GENERIC_TERMS = new Set(
+  [
+    '手术',
+    '术',
+    'surgery',
+    'operation',
+    'surgical',
+    '麻醉',
+    'anesthesia',
+    'anaesthesia',
+    'anesthetic',
+    '围术期',
+    'perioperative',
+    '术前',
+    'preoperative',
+    '术后',
+    'postoperative',
+    '切除',
+    'resection',
+    'excision',
+    '-ectomy',
+  ].map((t) => t.toLowerCase())
+);
+
 export function extractQueryTerms(userInput: string): string[] {
   const terms: string[] = [];
   const inputLower = userInput.toLowerCase();
 
   for (const [key, relatedTerms] of Object.entries(MEDICAL_TERM_MAP)) {
-    if (inputLower.includes(key.toLowerCase()) || inputLower.includes(key)) {
+    if (inputLower.includes(key.toLowerCase()) || userInput.includes(key)) {
       terms.push(...relatedTerms);
     }
   }
 
-  // Also extract raw Chinese characters (2+ char segments) as fallback
   const chineseSegments = userInput.match(/[\u4e00-\u9fa5]{2,}/g) || [];
   terms.push(...chineseSegments);
 
   return [...new Set(terms)];
 }
 
-/**
- * Score a citation's relevance to the query terms.
- * Returns a score from 0 (irrelevant) to higher (more relevant).
- */
+/** 主题错配硬拒绝：查询未涉及该领域时丢弃 */
+function isHardTopicMismatch(citation: Citation, userInput: string): boolean {
+  const blob = `${citation.title || ''} ${citation.snippet || ''} ${citation.journal || ''}`.toLowerCase();
+  const q = userInput.toLowerCase();
+
+  const checks: Array<{ inCite: RegExp; inQuery: RegExp }> = [
+    { inCite: /abdominal surgery|腹部手术|腹腔手术/, inQuery: /腹|腹腔|胃|肠|胆|阑尾|abdominal|laparoscop/ },
+    {
+      inCite: /plastic and reconstructive|整形|美容外科/,
+      inQuery: /整形|重建外科|plastic/,
+    },
+    {
+      inCite: /antiplatelet|anticoagulan|\bDAPT\b|抗血小板|抗凝治疗|抗栓/,
+      inQuery: /抗血小板|抗凝|抗栓|双抗|阿司匹林|氯吡格雷|华法林|支架|DAPT|anticoag|antiplatelet|房颤/,
+    },
+    {
+      inCite: /obstructive sleep apnea|\bOSA\b|睡眠呼吸暂停/,
+      inQuery: /睡眠呼吸|OSA|打鼾|气道/,
+    },
+    {
+      inCite: /vascular surgery|血管外科|endovaskulären gefäßeingriffen/,
+      inQuery: /血管外科|动脉瘤|搭桥|vascular|血管腔内/,
+    },
+    {
+      inCite: /interventional pain|介入疼痛|ASIPP/,
+      inQuery: /疼痛介入|神经阻滞|ASIPP|疼痛科/,
+    },
+    {
+      inCite: /病历书写|文书规范|书写规范|日间手术病历|documentation.*(format|writing)|病历.*专家共识/,
+      inQuery: /病历|文书|书写规范|归档格式/,
+    },
+  ];
+
+  for (const { inCite, inQuery } of checks) {
+    if (inCite.test(blob) && !inQuery.test(q)) return true;
+  }
+  return false;
+}
+
 function scoreCitation(citation: Citation, queryTerms: string[]): number {
   const titleLower = (citation.title || '').toLowerCase();
   const journalLower = (citation.journal || '').toLowerCase();
-  const combined = titleLower + ' ' + journalLower;
+  const snippetLower = (citation.snippet || '').toLowerCase();
+  const combined = `${titleLower} ${journalLower} ${snippetLower}`;
 
   let score = 0;
+  let specificHits = 0;
+
   for (const term of queryTerms) {
     const termLower = term.toLowerCase();
-    if (combined.includes(termLower)) {
-      // Longer terms are more specific = higher weight
-      score += Math.max(1, term.length / 2);
+    if (!combined.includes(termLower)) continue;
+    if (GENERIC_TERMS.has(termLower)) {
+      score += 0.35;
+    } else {
+      score += Math.max(1.2, term.length / 2);
+      specificHits += 1;
     }
   }
 
-  // Bonus for anesthesia-related citations (always somewhat relevant)
-  const anesthesiaTerms = ['麻醉', 'anesthesia', 'anaesthesia', 'perioperative', '围术期', '术前', '术后'];
-  for (const t of anesthesiaTerms) {
-    if (combined.includes(t.toLowerCase())) {
-      score += 2;
-      break;
-    }
+  // 麻醉/围术期加分仅作辅，不能单独救命
+  if (
+    /麻醉|anesthesia|anaesthesia|perioperative|围术期|肺保护|one-lung|olv|ppc/.test(combined)
+  ) {
+    score += specificHits > 0 ? 1.5 : 0.4;
+  }
+
+  // 标题过短且无具体命中 → 降权
+  if ((citation.title || '').length < 12 && specificHits === 0) {
+    score *= 0.5;
   }
 
   return score;
@@ -111,10 +177,6 @@ function scoreCitation(citation: Citation, queryTerms: string[]): number {
 
 /**
  * Filter citations to keep only relevant ones.
- * - Scores each citation against query terms
- * - Removes those with score = 0 (no keyword overlap at all)
- * - Sorts by relevance score descending
- * - Limits to maxCount
  */
 export function filterRelevantCitations(
   citations: Citation[],
@@ -122,35 +184,30 @@ export function filterRelevantCitations(
   maxCount: number = 10
 ): Citation[] {
   const queryTerms = extractQueryTerms(userInput);
+  const cleaned = dedupeCitationsByUrl(citations.filter((c) => !isJunkCitation(c)));
 
-  // If we couldn't extract any terms, don't filter (fallback)
   if (queryTerms.length === 0) {
-    return citations.slice(0, maxCount);
+    return cleaned.slice(0, maxCount);
   }
 
-  const scored = citations.map((c) => ({
-    citation: c,
-    score: scoreCitation(c, queryTerms),
-  }));
+  const scored = cleaned
+    .filter((c) => !isHardTopicMismatch(c, userInput))
+    .map((c) => ({
+      citation: c,
+      score: scoreCitation(c, queryTerms),
+    }));
 
-  // Filter out zero-score (completely irrelevant) citations
-  const relevant = scored.filter((s) => s.score > 0);
-
-  // Sort by score descending
+  // 至少要有一定特异命中；纯泛化词命中会被挡掉
+  const relevant = scored.filter((s) => s.score >= 1.5);
   relevant.sort((a, b) => b.score - a.score);
 
   return relevant.slice(0, maxCount).map((s) => s.citation);
 }
 
-/**
- * Build a PubMed-friendly English search query from Chinese medical input.
- * Extracts recognized medical terms and translates to English equivalents.
- */
 export function buildPubMedQuery(userInput: string): string {
   const englishTerms: string[] = [];
   const inputLower = userInput.toLowerCase();
 
-  // Map of Chinese terms to preferred PubMed search terms
   const pubmedTermMap: Record<string, string> = {
     '高血压': 'hypertension',
     '糖尿病': 'diabetes',
@@ -162,6 +219,8 @@ export function buildPubMedQuery(userInput: string): string {
     '慢阻肺': 'COPD',
     '慢性阻塞性肺': 'COPD',
     '哮喘': 'asthma',
+    '肺癌': 'lung cancer lobectomy',
+    '肺叶': 'lobectomy',
     '脑梗': 'stroke',
     '脑卒中': 'stroke',
     '肝硬化': 'cirrhosis',
@@ -174,6 +233,10 @@ export function buildPubMedQuery(userInput: string): string {
     '主动脉夹层': 'aortic dissection',
     '贫血': 'anemia',
     '血小板减少': 'thrombocytopenia',
+    '华法林': 'warfarin perioperative',
+    '抗凝': 'anticoagulation',
+    '髋关节': 'hip arthroplasty',
+    '髋置换': 'total hip arthroplasty',
     '肥胖': 'obesity',
     '困难气道': 'difficult airway',
     '帕金森': 'Parkinson',
@@ -187,14 +250,14 @@ export function buildPubMedQuery(userInput: string): string {
     '气胸': 'pneumothorax',
     '红斑狼疮': 'systemic lupus erythematosus',
     '强直性脊柱炎': 'ankylosing spondylitis',
-    '手术': 'surgery',
-    '切除': 'resection',
-    '置换': 'replacement',
-    '腔镜': 'laparoscopic',
+    '胸腔镜': 'VATS',
+    '腔镜': 'thoracoscopic',
     '剖宫产': 'cesarean section',
     '骨折': 'fracture',
     '老年': 'elderly',
     '高龄': 'elderly',
+    '肺功能': 'pulmonary function FEV1 DLCO',
+    '单肺通气': 'one-lung ventilation',
   };
 
   for (const [chinese, english] of Object.entries(pubmedTermMap)) {
@@ -203,12 +266,10 @@ export function buildPubMedQuery(userInput: string): string {
     }
   }
 
-  // Always add anesthesia context
   if (englishTerms.length > 0) {
     englishTerms.push('anesthesia perioperative');
   }
 
-  // Fallback: if nothing matched, return the original (trimmed)
   if (englishTerms.length === 0) {
     return userInput.slice(0, 200);
   }

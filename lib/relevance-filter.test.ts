@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { filterRelevantCitations } from './relevance-filter';
+import type { Citation } from './types';
+
+const caseText =
+  '患者女72岁拟行右上肺叶切除 COPD 肺功能 FEV1 DLCO 低，请给出麻醉会诊意见';
+
+describe('filterRelevantCitations', () => {
+  it('keeps lung/COPD related and drops antiplatelet when unrelated', () => {
+    const citations: Citation[] = [
+      {
+        title: 'Preoperative pulmonary function assessment for lung resection',
+        link: 'https://pubmed.ncbi.nlm.nih.gov/1',
+        source: 'pubmed',
+        snippet: 'FEV1 DLCO lobectomy COPD',
+      },
+      {
+        title: 'Perioperative Management of Antiplatelet and Anticoagulation Therapy',
+        link: 'https://doi.org/10.1000/antiplatelet',
+        source: 'metaso',
+      },
+      {
+        title: 'Role of surgical setting in abdominal surgery pulmonary complications',
+        link: 'https://doi.org/10.1000/abd',
+        source: 'metaso',
+      },
+      {
+        title: 'OSA patient safety advisory plastic surgery',
+        link: 'https://journals-lww-com.libproxy.ucl.ac.uk/x',
+        source: 'deepseek',
+      },
+    ];
+    const out = filterRelevantCitations(citations, caseText, 10);
+    assert.equal(out.some((c) => /pulmonary function|FEV1|lobectomy|COPD/i.test(c.title + (c.snippet || ''))), true);
+    assert.equal(out.some((c) => /Antiplatelet/i.test(c.title)), false);
+    assert.equal(out.some((c) => /abdominal/i.test(c.title)), false);
+    assert.equal(out.some((c) => /libproxy/i.test(c.link || '')), false);
+  });
+
+  it('drops documentation consensus and short junk when unrelated', () => {
+    const citations: Citation[] = [
+      {
+        title: '日间手术病历书写规范专家共识（2024版）',
+        link: 'https://doi.org/10.1000/doc',
+        source: 'metaso',
+        snippet: '病历书写 文书规范',
+      },
+      {
+        title: 'Pharmacology',
+        link: 'https://doi.org/10.1000/pharm',
+        source: 'deepseek',
+      },
+      {
+        title: 'COPD and lung resection perioperative anesthesia management review',
+        link: 'https://pubmed.ncbi.nlm.nih.gov/999',
+        source: 'pubmed',
+        snippet: 'COPD lobectomy anesthesia FEV1',
+      },
+    ];
+    const out = filterRelevantCitations(citations, caseText, 10);
+    assert.equal(out.some((c) => /病历书写|文书/.test(c.title)), false);
+    assert.equal(out.some((c) => /Pharmacology/i.test(c.title)), false);
+    assert.equal(out.some((c) => /COPD|lobectomy/i.test(c.title)), true);
+  });
+});
