@@ -1,7 +1,10 @@
 'use client';
 
-import { useState, useRef, useCallback, KeyboardEvent, ChangeEvent } from 'react';
+import { useState, useRef, useCallback, useLayoutEffect, KeyboardEvent, ChangeEvent } from 'react';
 import { extractPdfText, extractImageText } from '@/lib/file-extract';
+
+/** 约 6–7 行 text-sm；再高则框内滚动，避免挤占对话区 */
+const TEXTAREA_MAX_HEIGHT = 168;
 
 interface AttachedFile {
   id: string;
@@ -83,9 +86,17 @@ export default function ChatInput({
   const autoGrow = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
+    // 先置 auto 再量 scrollHeight，删除文字时也能回缩
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    const next = Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT);
+    el.style.height = `${next}px`;
+    el.style.overflowY = el.scrollHeight > TEXTAREA_MAX_HEIGHT ? 'auto' : 'hidden';
   }, []);
+
+  // 含样例注入 / 编辑回填 / 粘贴：凡 value 变化都同步高度
+  useLayoutEffect(() => {
+    autoGrow();
+  }, [value, autoGrow]);
 
   const buildMessage = useCallback((text: string, attached: AttachedFile[]): string => {
     if (attached.length === 0) return text;
@@ -129,9 +140,6 @@ export default function ChatInput({
     onSend(message, images.length > 0 ? { images } : undefined);
     setValue('');
     clearAllFiles();
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-    }
   }, [value, files, disabled, extracting, onSend, buildMessage, clearAllFiles]);
 
   const handleKeyDown = useCallback(
@@ -455,15 +463,12 @@ export default function ChatInput({
         <textarea
           ref={textareaRef}
           value={value}
-          onChange={(e) => {
-            setValue(e.target.value);
-            autoGrow();
-          }}
+          onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={hasExtracting ? '正在解析附件…可先删除传错的文件' : placeholder}
           disabled={disabled}
           rows={1}
-          className="max-h-[200px] flex-1 resize-none bg-transparent py-1 text-sm text-slate-800 outline-none placeholder:text-slate-400 disabled:opacity-50 dark:text-slate-200 dark:placeholder:text-slate-500"
+          className="max-h-[168px] min-h-[36px] flex-1 resize-none overflow-y-auto bg-transparent py-1.5 text-sm leading-5 text-slate-800 outline-none placeholder:text-slate-400 disabled:opacity-50 dark:text-slate-200 dark:placeholder:text-slate-500"
         />
 
         <button
@@ -480,7 +485,8 @@ export default function ChatInput({
         </button>
       </div>
       <p className="px-1 text-[11px] text-slate-400 dark:text-slate-500">
-        支持多选 .txt / PDF / 图片；传错可点缩略图右上角删除或「全部清除」。请注意病历脱敏。
+        Enter 发送 · Shift+Enter 换行 · 输入框随内容增高（约 7 行内），更长文字在框内滚动。支持多选 .txt / PDF /
+        图片；传错可删。请注意病历脱敏。
       </p>
     </div>
   );
