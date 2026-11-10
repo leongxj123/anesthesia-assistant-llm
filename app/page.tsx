@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import Link from 'next/link';
 import ChatMessage from '@/components/ChatMessage';
 import ChatInput from '@/components/ChatInput';
 import ModeToggle from '@/components/ModeToggle';
@@ -34,11 +35,14 @@ import { buildApiMessages } from '@/lib/build-api-messages';
 import { runSearchAgent } from '@/lib/run-search-agent';
 import {
   listConversations,
+  getConversation,
   saveConversation,
   deleteConversations,
   clearAllConversations,
   createConversation,
   generateTitle,
+  getActiveConversationId,
+  setActiveConversationId,
 } from '@/lib/history';
 import { SAMPLE_CASES } from '@/lib/sample-cases';
 import type { AppSettings } from '@/lib/types';
@@ -97,7 +101,7 @@ function WelcomeCard({
           <button type="button" onClick={onStartChat} className={modeBtn(mode === 'freeChat')} aria-pressed={mode === 'freeChat'}>
             问答模式
           </button>
-          <a href="/settings" className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300">API 设置</a>
+          <Link href="/settings" className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300">API 设置</Link>
         </div>
         <div className="border-t border-slate-100 pt-4 text-left dark:border-slate-800">
           <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-400">演示样例（脱敏）</p>
@@ -177,15 +181,37 @@ export default function Home() {
   /** 当前进行中的生成所属对话；防止极端竞态把流式结果写进别的会话 */
   const streamingConvIdRef = useRef<string | null>(null);
   const activeConvIdRef = useRef<string | null>(null);
+  const messagesRef = useRef<ChatMessageType[]>([]);
+  const modeRef = useRef<ChatMode>(mode);
+  const patientFormRef = useRef<PatientFormData>(patientForm);
+  const conversationsRef = useRef<Conversation[]>([]);
 
   useEffect(() => {
     activeConvIdRef.current = activeConvId;
+    setActiveConversationId(activeConvId);
   }, [activeConvId]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  useEffect(() => {
+    patientFormRef.current = patientForm;
+  }, [patientForm]);
+
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
 
   useEffect(() => {
     const s = loadSettings();
     setSettings(s);
-    setConversations(listConversations());
+    const list = listConversations();
+    setConversations(list);
     const stored = localStorage.getItem('theme');
     const isDark = stored === 'dark' || (stored !== 'light' && matchMedia('(prefers-color-scheme:dark)').matches);
     setDarkMode(isDark);
@@ -206,14 +232,72 @@ export default function Home() {
       }
     } catch { /* ignore */ }
     try {
-      const savedForm = localStorage.getItem('patientForm');
-      if (savedForm) setPatientForm(JSON.parse(savedForm));
-    } catch { /* ignore */ }
-    try {
       if (!localStorage.getItem(HISTORY_HINT_KEY)) setShowHistoryHint(true);
     } catch { /* ignore */ }
+
+    // 从上次离开的会话恢复（含生成中途跳转设置页的场景）
+    const resumeId = getActiveConversationId();
+    const resume = resumeId
+      ? list.find((c) => c.id === resumeId) || getConversation(resumeId)
+      : undefined;
+    if (resume && resume.messages.length > 0) {
+      setActiveConvId(resume.id);
+      setMessages(resume.messages);
+      setMode(resume.mode);
+      if (resume.patientForm) {
+        setPatientForm({ ...EMPTY_PATIENT_FORM, ...resume.patientForm });
+      } else {
+        setPatientForm(EMPTY_PATIENT_FORM);
+      }
+    } else {
+      try {
+        const savedForm = localStorage.getItem('patientForm');
+        if (savedForm) setPatientForm(JSON.parse(savedForm));
+      } catch { /* ignore */ }
+    }
+
     setHydrated(true);
   }, []);
+
+  /** 按「所属会话 ID」落盘；生成中优先用 streamingConvId，避免写错会话 */
+  const persistConversationById = useCallback(
+    (convId: string | null, msgs: ChatMessageType[], form: PatientFormData, chatMode: ChatMode) => {
+      if (!convId || msgs.length === 0) return;
+      const existing = conversationsRef.current.find((c) => c.id === convId);
+      saveConversation({
+        id: convId,
+        title: generateTitle(msgs),
+        mode: chatMode,
+        messages: msgs,
+        patientForm: { ...form },
+        createdAt: existing?.createdAt || Date.now(),
+        updatedAt: Date.now(),
+      });
+    },
+    []
+  );
+
+  /** 离开首页（进设置等）时落盘当前对话，避免内存态丢失 */
+  useEffect(() => {
+    const persistNow = () => {
+      // 若仍在生成，内容属于 streaming 会话，不能误用可能已切换的 active id
+      const convId = streamingConvIdRef.current || activeConvIdRef.current;
+      const msgs = messagesRef.current;
+      if (!convId || msgs.length === 0) return;
+      persistConversationById(convId, msgs, patientFormRef.current, modeRef.current);
+      setActiveConversationId(convId);
+    };
+
+    const onPageHide = () => persistNow();
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+    return () => {
+      persistNow();
+      abortRef.current?.abort();
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+    };
+  }, [persistConversationById]);
 
   const dismissHistoryHint = useCallback(() => {
     setShowHistoryHint(false);
@@ -314,28 +398,53 @@ export default function Home() {
   }, []);
 
   const handleNewChat = useCallback(() => {
-    if (isStreaming) return;
-    if (messages.length > 0 && activeConvId) {
+    if (isStreaming) {
+      const fromId = streamingConvIdRef.current || activeConvIdRef.current;
+      const fromMsgs = messagesRef.current;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      streamingConvIdRef.current = null;
+      setIsStreaming(false);
+      persistConversationById(fromId, fromMsgs, patientFormRef.current, modeRef.current);
+    } else if (messages.length > 0 && activeConvId) {
       saveCurrentConversation(messages, activeConvId, mode, patientForm);
     }
     setMessages([]);
+    messagesRef.current = [];
     setActiveConvId(null);
+    activeConvIdRef.current = null;
     setPatientForm(EMPTY_PATIENT_FORM);
     resetEphemeralUi();
     setSidebarOpen(false);
-  }, [isStreaming, messages, activeConvId, mode, patientForm, saveCurrentConversation, resetEphemeralUi]);
+  }, [isStreaming, messages, activeConvId, mode, patientForm, saveCurrentConversation, persistConversationById, resetEphemeralUi]);
 
   const handleSelectConversation = useCallback(
     (id: string) => {
-      if (isStreaming) return;
-      if (messages.length > 0 && activeConvId) {
+      if (id === activeConvId) {
+        setSidebarOpen(false);
+        return;
+      }
+
+      // 生成中切换：先中止并按「生成所属会话」落盘，再加载目标会话，避免 A 的流写入 B
+      if (isStreaming) {
+        const fromId = streamingConvIdRef.current || activeConvIdRef.current;
+        const fromMsgs = messagesRef.current;
+        abortRef.current?.abort();
+        abortRef.current = null;
+        streamingConvIdRef.current = null; // 让仍在飞的 patch 全部 no-op
+        setIsStreaming(false);
+        persistConversationById(fromId, fromMsgs, patientFormRef.current, modeRef.current);
+      } else if (messages.length > 0 && activeConvId) {
         saveCurrentConversation(messages, activeConvId, mode, patientForm);
       }
-      const conv = conversations.find((c) => c.id === id);
+
+      const conv = conversations.find((c) => c.id === id) || getConversation(id);
       if (!conv) return;
       setMessages(conv.messages);
+      messagesRef.current = conv.messages;
       setMode(conv.mode);
       setActiveConvId(conv.id);
+      activeConvIdRef.current = conv.id;
       // 按对话恢复表单；旧记录无快照则清空，避免 A 的表单串到 B
       setPatientForm(conv.patientForm ? { ...EMPTY_PATIENT_FORM, ...conv.patientForm } : EMPTY_PATIENT_FORM);
       resetEphemeralUi();
@@ -349,6 +458,7 @@ export default function Home() {
       patientForm,
       conversations,
       saveCurrentConversation,
+      persistConversationById,
       resetEphemeralUi,
     ]
   );
@@ -597,10 +707,15 @@ export default function Home() {
 
       assistantMsgRef.current = assistantMsg;
       autoScrollRef.current = true;
-      setMessages((prev) => [...prev, userMsg, assistantMsg]);
+      const nextMessages = [...messages, userMsg, assistantMsg];
+      setMessages(nextMessages);
+      messagesRef.current = nextMessages;
       setIsStreaming(true);
       streamingConvIdRef.current = convId;
       activeConvIdRef.current = convId;
+      setActiveConversationId(convId);
+      // 发送即落盘，避免生成中途离开页面丢会话
+      saveCurrentConversation(nextMessages, convId, mode, patientForm);
 
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -891,6 +1006,8 @@ export default function Home() {
       litConfig,
       messages,
       activeConvId,
+      patientForm,
+      saveCurrentConversation,
       searchMetaso,
       searchPubMed,
       searchDeepSeekWeb,
@@ -899,12 +1016,24 @@ export default function Home() {
     ]
   );
 
-  // Save conversation when streaming ends
+  // 流式过程节流落盘 + 结束时再存一次；落盘 ID 与生成会话对齐，防止串台
   useEffect(() => {
-    if (!isStreaming && messages.length > 0 && activeConvId) {
-      saveCurrentConversation(messages, activeConvId, mode);
+    if (messages.length === 0) return;
+    const convId = isStreaming
+      ? streamingConvIdRef.current || activeConvId
+      : activeConvId;
+    if (!convId) return;
+    if (!isStreaming) {
+      saveCurrentConversation(messages, convId, mode);
+      return;
     }
-  }, [isStreaming, messages, activeConvId, mode, saveCurrentConversation]);
+    const t = window.setTimeout(() => {
+      const id = streamingConvIdRef.current || activeConvIdRef.current;
+      if (!id) return;
+      persistConversationById(id, messagesRef.current, patientFormRef.current, modeRef.current);
+    }, 1500);
+    return () => window.clearTimeout(t);
+  }, [isStreaming, messages, activeConvId, mode, saveCurrentConversation, persistConversationById]);
 
   const inputPlaceholder = workflowVisible && isStreaming
     ? 'Agent 工作流执行中...'
@@ -976,7 +1105,7 @@ export default function Home() {
               </svg>
             </div>
             <h1 className="hidden text-base font-semibold text-slate-800 dark:text-slate-100 sm:block">麻醉科会诊助手</h1>
-            <button onClick={handleNewChat} disabled={isStreaming || messages.length === 0} className="ml-1 flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 active:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800 sm:ml-2" title="新建对话">
+            <button onClick={handleNewChat} disabled={messages.length === 0 && !isStreaming} className="ml-1 flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 active:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800 sm:ml-2" title="新建对话">
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
                 <path d="M5.433 13.917l1.262-3.155A4 4 0 017.58 9.42l6.92-6.918a2.121 2.121 0 013 3l-6.92 6.918c-.383.383-.84.685-1.343.886l-3.154 1.262a.5.5 0 01-.65-.65z" />
                 <path d="M3.5 5.75c0-.69.56-1.25 1.25-1.25H10A.75.75 0 0010 3H4.75A2.75 2.75 0 002 5.75v9.5A2.75 2.75 0 004.75 18h9.5A2.75 2.75 0 0017 15.25V10a.75.75 0 00-1.5 0v5.25c0 .69-.56 1.25-1.25 1.25h-9.5c-.69 0-1.25-.56-1.25-1.25v-9.5z" />
@@ -1034,11 +1163,11 @@ export default function Home() {
                 </svg>
               )}
             </button>
-            <a href="/settings" className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200" title="设置">
+            <Link href="/settings" className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200" title="设置">
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4.5 w-4.5">
                 <path fillRule="evenodd" d="M8.34 1.804A1 1 0 0 1 9.32 1h1.36a1 1 0 0 1 .98.804l.295 1.473c.497.2.966.46 1.397.772l1.424-.467a1 1 0 0 1 1.164.49l.68 1.178a1 1 0 0 1-.184 1.215l-1.13 1.005a6.025 6.025 0 0 1 0 1.06l1.13 1.005a1 1 0 0 1 .183 1.215l-.68 1.178a1 1 0 0 1-1.163.49l-1.424-.467a5.954 5.954 0 0 1-1.398.772l-.294 1.473A1 1 0 0 1 10.68 19H9.32a1 1 0 0 1-.98-.804l-.295-1.473a5.954 5.954 0 0 1-1.397-.772l-1.424.467a1 1 0 0 1-1.164-.49l-.68-1.178a1 1 0 0 1 .184-1.215l1.13-1.005a6.024 6.024 0 0 1 0-1.06l-1.13-1.005a1 1 0 0 1-.184-1.215l.68-1.178a1 1 0 0 1 1.164-.49l1.424.467c.431-.312.9-.572 1.397-.772l.295-1.473ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" clipRule="evenodd" />
               </svg>
-            </a>
+            </Link>
           </div>
         </header>
 

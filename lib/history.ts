@@ -1,6 +1,7 @@
 import { Conversation, ChatMessage, ChatMode } from './types';
 
 const HISTORY_KEY = 'anesthesia-assistant-history';
+const ACTIVE_CONV_KEY = 'anesthesia-assistant-active-conv';
 const MAX_CONVERSATIONS = 100;
 
 /** 持久化前去掉 base64 图片，OCR 文本已在 content 中，避免撑爆 localStorage */
@@ -104,6 +105,27 @@ export function deleteConversations(ids: string[]): void {
 export function clearAllConversations(): void {
   if (typeof window === 'undefined') return;
   localStorage.removeItem(HISTORY_KEY);
+  localStorage.removeItem(ACTIVE_CONV_KEY);
+}
+
+/** 记住当前打开的会话，离开页面后可自动恢复 */
+export function getActiveConversationId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return localStorage.getItem(ACTIVE_CONV_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveConversationId(id: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (id) localStorage.setItem(ACTIVE_CONV_KEY, id);
+    else localStorage.removeItem(ACTIVE_CONV_KEY);
+  } catch {
+    /* ignore quota / private mode */
+  }
 }
 
 export function createConversation(mode: ChatMode): Conversation {
