@@ -110,7 +110,7 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
           </div>
 
           <p className="mb-2 text-[10px] text-slate-500 dark:text-slate-400">
-            关闭后仅基于对话上下文与专科 Skill 回答，适合多轮追问；开启后本轮会先检索再生成。
+            默认开启。关闭后仅基于对话上下文与专科 Skill 回答，适合多轮追问；开启后本轮会先检索再生成。切入会诊模式时会自动打开。
           </p>
 
           <div className={`space-y-2 ${!isEnabled ? 'pointer-events-none opacity-45' : ''}`}>

@@ -49,17 +49,31 @@ import {
   openConversationPrintView,
 } from '@/lib/export-conversation';
 
+const HISTORY_HINT_KEY = 'anesthesia-history-hint-seen';
+
+const DEFAULT_LIT_CONFIG: LiteratureConfig = {
+  enabled: true,
+  sources: ['deepseek', 'metaso', 'pubmed'],
+};
+
 // --- Welcome Card ---
 
 function WelcomeCard({
+  mode,
   onStartConsult,
   onStartChat,
   onUseSample,
 }: {
+  mode: ChatMode;
   onStartConsult: () => void;
   onStartChat: () => void;
   onUseSample: (content: string) => void;
 }) {
+  const modeBtn = (active: boolean) =>
+    active
+      ? 'rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-900/30 dark:text-blue-400'
+      : 'rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300';
+
   return (
     <div className="flex flex-1 items-center justify-center overflow-y-auto px-4 py-6">
       <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm dark:border-slate-700 dark:bg-slate-900 sm:p-8">
@@ -73,10 +87,16 @@ function WelcomeCard({
         <p className="mb-4 text-sm leading-relaxed text-slate-500 dark:text-slate-400">
           Skill 约束 + Tool Calls Agent + 三源文献检索（DeepSeek / 秘塔 / PubMed）<br />
           输入患者信息 / 上传 PDF·图片，或一键试用脱敏样例
+          <br />
+          <span className="text-slate-400">历史对话在左上角「历史」</span>
         </p>
         <div className="mb-5 flex flex-wrap justify-center gap-2">
-          <button onClick={onStartConsult} className="rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-900/30 dark:text-blue-400">会诊模式</button>
-          <button onClick={onStartChat} className="rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300">问答模式</button>
+          <button type="button" onClick={onStartConsult} className={modeBtn(mode === 'consultation')} aria-pressed={mode === 'consultation'}>
+            会诊模式
+          </button>
+          <button type="button" onClick={onStartChat} className={modeBtn(mode === 'freeChat')} aria-pressed={mode === 'freeChat'}>
+            问答模式
+          </button>
           <a href="/settings" className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300">API 设置</a>
         </div>
         <div className="border-t border-slate-100 pt-4 text-left dark:border-slate-800">
@@ -133,16 +153,14 @@ function ErrorToast({ message, onDismiss }: { message: string; onDismiss: () => 
 export default function Home() {
   const [messages, setMessages] = useState<ChatMessageType[]>([]);
   const [mode, setMode] = useState<ChatMode>('consultation');
-  const [litConfig, setLitConfig] = useState<LiteratureConfig>({
-    enabled: true,
-    sources: ['deepseek', 'metaso', 'pubmed'],
-  });
+  const [litConfig, setLitConfig] = useState<LiteratureConfig>(DEFAULT_LIT_CONFIG);
   const [isStreaming, setIsStreaming] = useState(false);
   const [workflowSteps, setWorkflowSteps] = useState<WorkflowStepState[]>([]);
   const [workflowVisible, setWorkflowVisible] = useState(false);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [patientForm, setPatientForm] = useState<PatientFormData>(EMPTY_PATIENT_FORM);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [showHistoryHint, setShowHistoryHint] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState(false);
@@ -174,20 +192,43 @@ export default function Home() {
     try {
       const savedLitConfig = localStorage.getItem('litConfig');
       if (savedLitConfig) {
-        const parsed = JSON.parse(savedLitConfig) as LiteratureConfig;
+        const parsed = JSON.parse(savedLitConfig) as Partial<LiteratureConfig>;
+        const sources = Array.isArray(parsed.sources) ? [...parsed.sources] : [...DEFAULT_LIT_CONFIG.sources];
         // 兼容旧配置：补齐 deepseek 源
-        if (!parsed.sources?.includes('deepseek')) {
-          parsed.sources = ['deepseek', ...(parsed.sources || ['metaso', 'pubmed'])];
+        if (!sources.includes('deepseek')) {
+          sources.unshift('deepseek');
         }
-        setLitConfig(parsed);
+        setLitConfig({
+          // 缺省或异常时默认开启联网
+          enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+          sources: sources.length > 0 ? sources : [...DEFAULT_LIT_CONFIG.sources],
+        });
       }
     } catch { /* ignore */ }
     try {
       const savedForm = localStorage.getItem('patientForm');
       if (savedForm) setPatientForm(JSON.parse(savedForm));
     } catch { /* ignore */ }
+    try {
+      if (!localStorage.getItem(HISTORY_HINT_KEY)) setShowHistoryHint(true);
+    } catch { /* ignore */ }
     setHydrated(true);
   }, []);
+
+  const dismissHistoryHint = useCallback(() => {
+    setShowHistoryHint(false);
+    try {
+      localStorage.setItem(HISTORY_HINT_KEY, '1');
+    } catch { /* ignore */ }
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((v) => {
+      const next = !v;
+      if (next) dismissHistoryHint();
+      return next;
+    });
+  }, [dismissHistoryHint]);
 
   useEffect(() => {
     localStorage.setItem('litConfig', JSON.stringify(litConfig));
@@ -335,8 +376,21 @@ export default function Home() {
     refreshHistory();
   }, [refreshHistory, resetEphemeralUi]);
 
-  const handleStartConsult = useCallback(() => { setMode('consultation'); }, []);
-  const handleStartChat = useCallback(() => { setMode('freeChat'); }, []);
+  const handleModeChange = useCallback((next: ChatMode) => {
+    setMode(next);
+    // 会诊场景一般需要证据：切入会诊时默认打开联网（问答模式保留用户当前开关）
+    if (next === 'consultation') {
+      setLitConfig((c) => (c.enabled ? c : { ...c, enabled: true }));
+    }
+  }, []);
+
+  const handleStartConsult = useCallback(() => {
+    handleModeChange('consultation');
+  }, [handleModeChange]);
+
+  const handleStartChat = useCallback(() => {
+    handleModeChange('freeChat');
+  }, [handleModeChange]);
   const handleUseSample = useCallback((content: string) => {
     setSeedContent(content);
   }, []);
@@ -879,11 +933,43 @@ export default function Home() {
         {/* Header */}
         <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white/80 px-3 py-2.5 backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/80 sm:px-4">
           <div className="flex items-center gap-2">
-            <button onClick={() => setSidebarOpen((v) => !v)} className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200" title="历史对话">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-5 w-5">
-                <path fillRule="evenodd" d="M2 4.75A.75.75 0 0 1 2.75 4h14.5a.75.75 0 0 1 0 1.5H2.75A.75.75 0 0 1 2 4.75Zm0 10.5a.75.75 0 0 1 .75-.75h7.5a.75.75 0 0 1 0 1.5h-7.5a.75.75 0 0 1-.75-.75ZM2 10a.75.75 0 0 1 .75-.75h14.5a.75.75 0 0 1 0 1.5H2.75A.75.75 0 0 1 2 10Z" clipRule="evenodd" />
-              </svg>
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                  sidebarOpen
+                    ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                    : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+                title="历史对话"
+                aria-label="历史对话"
+                aria-expanded={sidebarOpen}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                  <path
+                    fillRule="evenodd"
+                    d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm.75-13a.75.75 0 0 0-1.5 0v5c0 .414.336.75.75.75h4a.75.75 0 0 0 0-1.5h-3.25V5Z"
+                    clipRule="evenodd"
+                  />
+                </svg>
+                <span>历史</span>
+              </button>
+              {showHistoryHint && !sidebarOpen && (
+                <div className="absolute left-0 top-full z-20 mt-2 w-48 rounded-lg border border-blue-200 bg-white px-3 py-2 text-left shadow-lg dark:border-blue-800 dark:bg-slate-900">
+                  <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    点这里打开<strong className="font-semibold text-slate-800 dark:text-slate-100">历史对话</strong>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={dismissHistoryHint}
+                    className="mt-1.5 text-[11px] font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400"
+                  >
+                    知道了
+                  </button>
+                </div>
+              )}
+            </div>
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
                 <path d="M10 2a.75.75 0 0 1 .75.75v5.5h5.5a.75.75 0 0 1 0 1.5h-5.5v5.5a.75.75 0 0 1-1.5 0v-5.5h-5.5a.75.75 0 0 1 0-1.5h5.5v-5.5A.75.75 0 0 1 10 2Z" />
@@ -929,7 +1015,7 @@ export default function Home() {
           </div>
 
           <div className="hidden sm:block">
-            <ModeToggle mode={mode} onChange={setMode} />
+            <ModeToggle mode={mode} onChange={handleModeChange} />
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
@@ -958,13 +1044,14 @@ export default function Home() {
 
         {/* Mobile mode toggle */}
         <div className="flex justify-center border-b border-slate-200 bg-white py-2 dark:border-slate-700 dark:bg-slate-900 sm:hidden">
-          <ModeToggle mode={mode} onChange={setMode} />
+          <ModeToggle mode={mode} onChange={handleModeChange} />
         </div>
 
         <AgentWorkflowBar steps={workflowSteps} visible={workflowVisible} />
 
         {messages.length === 0 ? (
           <WelcomeCard
+            mode={mode}
             onStartConsult={handleStartConsult}
             onStartChat={handleStartChat}
             onUseSample={handleUseSample}
