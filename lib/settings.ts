@@ -4,32 +4,94 @@ import { DEFAULT_PROVIDERS } from './constants';
 const SETTINGS_KEY = 'anesthesia-assistant-settings';
 const SETTINGS_CHANGE_EVENT = 'anesthesia-settings-change';
 
+/** 稳定引用：供 useSyncExternalStore 的 getServerSnapshot，禁止每次 new 对象 */
+const DEFAULT_SETTINGS: AppSettings = {
+  providers: DEFAULT_PROVIDERS,
+  activeProviderId: 'deepseek-chat',
+  patientInfo: '',
+  metasoApiKey: '',
+};
+
+let cachedRaw: string | null | undefined;
+let cachedSettings: AppSettings = DEFAULT_SETTINGS;
+
 export function getDefaultSettings(): AppSettings {
+  return DEFAULT_SETTINGS;
+}
+
+/** 可安全写入 localStorage 的默认副本（避免改到常量） */
+export function createDefaultSettings(): AppSettings {
   return {
-    providers: DEFAULT_PROVIDERS,
+    providers: DEFAULT_PROVIDERS.map((p) => ({ ...p })),
     activeProviderId: 'deepseek-chat',
     patientInfo: '',
     metasoApiKey: '',
   };
 }
 
+function normalizeSettings(parsed: unknown): AppSettings {
+  const base = createDefaultSettings();
+  if (!parsed || typeof parsed !== 'object') return base;
+
+  const raw = parsed as Partial<AppSettings>;
+  const providers = Array.isArray(raw.providers)
+    ? raw.providers
+        .filter((p): p is APIProvider => !!p && typeof p === 'object' && typeof p.id === 'string')
+        .map((p) => ({
+          id: p.id,
+          name: typeof p.name === 'string' ? p.name : '',
+          apiUrl: typeof p.apiUrl === 'string' ? p.apiUrl : '',
+          apiKey: typeof p.apiKey === 'string' ? p.apiKey : '',
+          model: typeof p.model === 'string' ? p.model : '',
+        }))
+    : base.providers;
+
+  const activeProviderId =
+    typeof raw.activeProviderId === 'string' && providers.some((p) => p.id === raw.activeProviderId)
+      ? raw.activeProviderId
+      : providers[0]?.id ?? base.activeProviderId;
+
+  return {
+    providers: providers.length > 0 ? providers : base.providers,
+    activeProviderId,
+    patientInfo: typeof raw.patientInfo === 'string' ? raw.patientInfo : '',
+    metasoApiKey: typeof raw.metasoApiKey === 'string' ? raw.metasoApiKey : '',
+  };
+}
+
+/**
+ * getSnapshot：同一份 localStorage 原文必须返回同一引用，
+ * 否则 useSyncExternalStore 会判定“每次都变了”而无限重渲染。
+ */
 export function loadSettings(): AppSettings {
-  if (typeof window === 'undefined') return getDefaultSettings();
+  if (typeof window === 'undefined') return DEFAULT_SETTINGS;
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return getDefaultSettings();
-    return JSON.parse(raw) as AppSettings;
+    if (raw === cachedRaw) return cachedSettings;
+    if (!raw) {
+      cachedRaw = null;
+      cachedSettings = DEFAULT_SETTINGS;
+      return cachedSettings;
+    }
+    cachedRaw = raw;
+    cachedSettings = normalizeSettings(JSON.parse(raw));
+    return cachedSettings;
   } catch (err) {
     console.warn('[Settings] 设置数据解析失败，已恢复默认:', err);
-    // Remove corrupt data and start fresh
     localStorage.removeItem(SETTINGS_KEY);
-    return getDefaultSettings();
+    cachedRaw = null;
+    cachedSettings = DEFAULT_SETTINGS;
+    return cachedSettings;
   }
 }
 
 export function saveSettings(settings: AppSettings): void {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  const normalized = normalizeSettings(settings);
+  const raw = JSON.stringify(normalized);
+  localStorage.setItem(SETTINGS_KEY, raw);
+  cachedRaw = raw;
+  cachedSettings = normalized;
   window.dispatchEvent(new Event(SETTINGS_CHANGE_EVENT));
 }
 

@@ -7,9 +7,9 @@ import {
   loadSettings,
   saveSettings,
   getDefaultSettings,
+  createDefaultSettings,
   subscribeSettings,
 } from '@/lib/settings';
-import { DEFAULT_PROVIDERS } from '@/lib/constants';
 
 function Toast({ message, onClose }: { message: string; onClose: () => void }) {
   useEffect(() => {
@@ -72,13 +72,7 @@ export default function SettingsPage() {
   }
 
   function resetAll() {
-    const defaults: AppSettings = {
-      providers: DEFAULT_PROVIDERS,
-      activeProviderId: 'deepseek-chat',
-      patientInfo: '',
-      metasoApiKey: '',
-    };
-    saveSettings(defaults);
+    saveSettings(createDefaultSettings());
     setDraft(null);
     showToast('已恢复默认设置');
   }
