@@ -6,7 +6,6 @@ export async function POST(req: Request) {
     const apiUrl = body.apiUrl || process.env.DEEPSEEK_API_URL || 'https://api.deepseek.com/v1/chat/completions';
     const apiKey = body.apiKey || process.env.DEEPSEEK_API_KEY || '';
     const model = body.model || 'deepseek-chat';
-    // Default temperature 0.3 for medical accuracy; client can override
     const temperature = typeof body.temperature === 'number' ? body.temperature : 0.3;
 
     if (!apiKey) {
@@ -28,6 +27,7 @@ export async function POST(req: Request) {
         stream: true,
         temperature,
       }),
+      signal: req.signal,
     });
 
     if (!upstream.ok) {
@@ -46,6 +46,12 @@ export async function POST(req: Request) {
       },
     });
   } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return new Response(JSON.stringify({ error: 'aborted' }), {
+        status: 499,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     const message = err instanceof Error ? err.message : 'Unknown error';
     return new Response(JSON.stringify({ error: message }), {
       status: 500,
