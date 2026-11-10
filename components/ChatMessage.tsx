@@ -4,6 +4,8 @@ import { useState, useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChatMessage as ChatMessageType, ChatMode, Citation } from '@/lib/types';
+import { normalizeMarkdownEmphasis } from '@/lib/markdown-normalize';
+import { openMessagePrintView } from '@/lib/export-conversation';
 
 const CONSULTATION_DISCLAIMER = '\n\n---\n\n> **免责声明**: 以上内容由AI辅助生成，仅供临床参考，不构成诊疗建议。所有临床决策须由具有执业资格的麻醉科医师根据患者实际情况做出。AI生成内容可能存在不准确之处，请结合最新指南和临床经验审慎判断。';
 
@@ -13,16 +15,6 @@ interface ChatMessageProps {
   mode?: ChatMode;
   onEdit?: (msgId: string) => void;
 }
-
-/* PLACEHOLDER:COPY_BUTTON */
-
-/* PLACEHOLDER:EXPORT_BUTTON */
-
-/* PLACEHOLDER:CITATION_ITEM */
-
-/* PLACEHOLDER:CITATIONS_SECTION */
-
-/* PLACEHOLDER:MAIN_COMPONENT */
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -64,25 +56,7 @@ function CopyButton({ text }: { text: string }) {
 
 function ExportPDFButton({ content, citations }: { content: string; citations?: Citation[] }) {
   const handleExport = useCallback(() => {
-    const citationsHtml = citations && citations.length > 0
-      ? `<hr><h3>参考文献</h3><ol>${citations.map((c) => {
-          const badge = c.source === 'pubmed' ? '<span style="background:#dbeafe;color:#1d4ed8;padding:1px 6px;border-radius:4px;font-size:10px;margin-right:4px;">PubMed</span>' : c.source === 'metaso' ? '<span style="background:#f3e8ff;color:#7c3aed;padding:1px 6px;border-radius:4px;font-size:10px;margin-right:4px;">秘塔学术</span>' : '';
-          return `<li>${badge}<a href="${c.link}">${c.title}</a>${c.authors?.length ? ` — ${c.authors.join(', ')}` : ''}${c.journal ? ` · ${c.journal}` : ''}${c.date ? ` (${c.date})` : ''}</li>`;
-        }).join('')}</ol>`
-      : '';
-
-    const html = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head><meta charset="UTF-8"><title>麻醉科会诊意见</title>
-<style>body{font-family:-apple-system,"Noto Sans SC",sans-serif;max-width:800px;margin:40px auto;padding:0 20px;line-height:1.8;color:#1e293b;font-size:14px}h1,h2,h3,h4{color:#334155;margin:1em 0 .5em}h1{font-size:1.3em;border-bottom:2px solid #e2e8f0;padding-bottom:.3em}table{width:100%;border-collapse:collapse;margin:.5em 0}th,td{border:1px solid #e2e8f0;padding:6px 10px;text-align:left;font-size:13px}th{background:#f1f5f9;font-weight:600}a{color:#2563eb}hr{border:none;border-top:1px solid #e2e8f0;margin:1em 0}blockquote{border-left:3px solid #cbd5e1;padding-left:.75em;color:#64748b;margin:.5em 0}@media print{body{margin:20px}}</style></head>
-<body><h1>麻醉科会诊意见</h1><div>${content}</div>${citationsHtml}<hr><p style="text-align:center;color:#94a3b8;font-size:12px;">由麻醉科会诊助手生成 · ${new Date().toLocaleDateString('zh-CN')}</p></body></html>`;
-
-    const blob = new Blob([html], { type: 'text/html' });
-    const url = URL.createObjectURL(blob);
-    const win = window.open(url, '_blank');
-    if (win) {
-      win.onload = () => { setTimeout(() => { win.print(); URL.revokeObjectURL(url); }, 300); };
-    }
+    openMessagePrintView({ content, citations });
   }, [content, citations]);
 
   return (
@@ -98,6 +72,7 @@ function ExportPDFButton({ content, citations }: { content: string; citations?: 
 function CitationItem({ citation, index }: { citation: Citation; index: number }) {
   const isPubMed = citation.source === 'pubmed';
   const isMetaso = citation.source === 'metaso';
+  const isDeepseek = citation.source === 'deepseek';
 
   return (
     <li className="flex items-start gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -112,6 +87,11 @@ function CitationItem({ citation, index }: { citation: Citation; index: number }
           {isMetaso && (
             <span className="inline-flex shrink-0 items-center rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:bg-purple-900/50 dark:text-purple-300">
               秘塔学术
+            </span>
+          )}
+          {isDeepseek && (
+            <span className="inline-flex shrink-0 items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300">
+              DeepSeek联网
             </span>
           )}
           <a
@@ -139,12 +119,16 @@ function CitationItem({ citation, index }: { citation: Citation; index: number }
 function CitationsSection({ citations }: { citations: Citation[] }) {
   const [open, setOpen] = useState(false);
 
-  // Group by source
   const pubmedCitations = citations.filter((c) => c.source === 'pubmed');
   const metasoCitations = citations.filter((c) => c.source === 'metaso');
+  const deepseekCitations = citations.filter((c) => c.source === 'deepseek');
   const otherCitations = citations.filter((c) => !c.source);
 
   const totalCount = citations.length;
+  const parts: string[] = [];
+  if (deepseekCitations.length) parts.push(`联网:${deepseekCitations.length}`);
+  if (pubmedCitations.length) parts.push(`PubMed:${pubmedCitations.length}`);
+  if (metasoCitations.length) parts.push(`秘塔:${metasoCitations.length}`);
 
   return (
     <div className="mt-2 border-t border-slate-200 pt-2 dark:border-slate-700">
@@ -156,45 +140,60 @@ function CitationsSection({ citations }: { citations: Citation[] }) {
           <path d="M6.22 4.22a.75.75 0 0 1 1.06 0l3.25 3.25a.75.75 0 0 1 0 1.06l-3.25 3.25a.75.75 0 0 1-1.06-1.06L8.94 8 6.22 5.28a.75.75 0 0 1 0-1.06Z" />
         </svg>
         参考文献 ({totalCount})
-        {pubmedCitations.length > 0 && metasoCitations.length > 0 && (
-          <span className="ml-1 text-[10px] text-slate-300 dark:text-slate-600">
-            PubMed:{pubmedCitations.length} · 秘塔:{metasoCitations.length}
-          </span>
+        {parts.length > 0 && (
+          <span className="ml-1 text-[10px] text-slate-300 dark:text-slate-600">{parts.join(' · ')}</span>
         )}
       </button>
       {open && (
         <div className="mt-2 space-y-3">
-          {/* PubMed section */}
+          {deepseekCitations.length > 0 && (
+            <div>
+              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-500 dark:text-emerald-400">
+                DeepSeek 联网 ({deepseekCitations.length})
+              </p>
+              <ul className="space-y-2">
+                {deepseekCitations.map((c, idx) => (
+                  <CitationItem key={`ds-${idx}`} citation={c} index={idx} />
+                ))}
+              </ul>
+            </div>
+          )}
           {pubmedCitations.length > 0 && (
             <div>
-              {metasoCitations.length > 0 && (
-                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-blue-500 dark:text-blue-400">PubMed ({pubmedCitations.length})</p>
-              )}
+              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-blue-500 dark:text-blue-400">
+                PubMed ({pubmedCitations.length})
+              </p>
               <ul className="space-y-2">
                 {pubmedCitations.map((c, idx) => (
-                  <CitationItem key={`pubmed-${idx}`} citation={c} index={idx} />
+                  <CitationItem key={`pubmed-${idx}`} citation={c} index={deepseekCitations.length + idx} />
                 ))}
               </ul>
             </div>
           )}
-          {/* Metaso section */}
           {metasoCitations.length > 0 && (
             <div>
-              {pubmedCitations.length > 0 && (
-                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-purple-500 dark:text-purple-400">秘塔学术 ({metasoCitations.length})</p>
-              )}
+              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-purple-500 dark:text-purple-400">
+                秘塔学术 ({metasoCitations.length})
+              </p>
               <ul className="space-y-2">
                 {metasoCitations.map((c, idx) => (
-                  <CitationItem key={`metaso-${idx}`} citation={c} index={pubmedCitations.length + idx} />
+                  <CitationItem
+                    key={`metaso-${idx}`}
+                    citation={c}
+                    index={deepseekCitations.length + pubmedCitations.length + idx}
+                  />
                 ))}
               </ul>
             </div>
           )}
-          {/* Other (no source) */}
           {otherCitations.length > 0 && (
             <ul className="space-y-2">
               {otherCitations.map((c, idx) => (
-                <CitationItem key={`other-${idx}`} citation={c} index={pubmedCitations.length + metasoCitations.length + idx} />
+                <CitationItem
+                  key={`other-${idx}`}
+                  citation={c}
+                  index={deepseekCitations.length + pubmedCitations.length + metasoCitations.length + idx}
+                />
               ))}
             </ul>
           )}
@@ -241,10 +240,36 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit }: Chat
           </div>
         )}
 
+        {isUser && message.images && message.images.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-2">
+            {message.images.map((img) => (
+              <a key={img.name} href={img.dataUrl} target="_blank" rel="noopener noreferrer" className="block">
+                {/* data URL 预览，next/image 不适用 */}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={img.dataUrl}
+                  alt={img.name}
+                  className="h-20 w-20 rounded-lg border border-white/30 object-cover"
+                />
+              </a>
+            ))}
+          </div>
+        )}
+
         {/* Message content */}
         <div className="chat-markdown">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-            {message.content + (!isUser && !isStreaming && mode === 'consultation' && message.content && !message.content.includes('**错误**') ? CONSULTATION_DISCLAIMER : '')}
+          <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>
+            {normalizeMarkdownEmphasis(
+              message.content +
+                (!isUser &&
+                !isStreaming &&
+                mode === 'consultation' &&
+                message.content &&
+                !message.content.includes('**错误**') &&
+                !message.content.includes('免责声明')
+                  ? CONSULTATION_DISCLAIMER
+                  : '')
+            )}
           </ReactMarkdown>
         </div>
 

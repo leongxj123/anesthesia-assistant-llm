@@ -6,29 +6,63 @@ import ChatInput from '@/components/ChatInput';
 import ModeToggle from '@/components/ModeToggle';
 import LiteratureSelector from '@/components/LiteratureSelector';
 import Sidebar from '@/components/Sidebar';
-import { ChatMessage as ChatMessageType, ChatMode, Citation, Conversation, LiteratureConfig } from '@/lib/types';
-import { loadSettings, getActiveProvider } from '@/lib/settings';
+import AgentWorkflowBar, {
+  createInitialWorkflow,
+  setWorkflowStep,
+  type WorkflowStepState,
+} from '@/components/AgentWorkflowBar';
+import PatientForm, {
+  EMPTY_PATIENT_FORM,
+  formatPatientForm,
+  type PatientFormData,
+} from '@/components/PatientForm';
+import { ChatMessage as ChatMessageType, ChatMode, Citation, Conversation, LiteratureConfig, MessageImage } from '@/lib/types';
+import { loadSettings, saveSettings, getActiveProvider } from '@/lib/settings';
 import { buildConsultationSystemPrompt } from '@/lib/skill-content';
-import { FREE_CHAT_SYSTEM_PROMPT } from '@/lib/constants';
+import { FREE_CHAT_SYSTEM_PROMPT, VISION_MODEL, isVisionModel } from '@/lib/constants';
 import { parseSSEStream } from '@/lib/stream-parser';
 import { detectSensitiveWord } from '@/lib/sensitive-filter';
-import { filterRelevantCitations, buildPubMedQuery } from '@/lib/relevance-filter';
+import { filterRelevantCitations } from '@/lib/relevance-filter';
+import {
+  buildAgentConversationContext,
+  buildLiteratureFilterQuery,
+  buildSkipLitFollowUpNote,
+  shouldSkipLiteratureSearch,
+} from '@/lib/query-intent';
+import { formatNumberedCitations, sanitizeCitationMarkers } from '@/lib/citation-utils';
+import { buildApiMessages } from '@/lib/build-api-messages';
+import { runSearchAgent } from '@/lib/run-search-agent';
 import {
   listConversations,
   saveConversation,
   deleteConversations,
+  clearAllConversations,
   createConversation,
   generateTitle,
 } from '@/lib/history';
+import { SAMPLE_CASES } from '@/lib/sample-cases';
 import type { AppSettings } from '@/lib/types';
+import {
+  buildConversationMarkdown,
+  defaultExportFilename,
+  downloadTextFile,
+  openConversationPrintView,
+} from '@/lib/export-conversation';
 
 // --- Welcome Card ---
-/* PLACEHOLDER:WELCOME */
 
-function WelcomeCard({ onStartConsult, onStartChat }: { onStartConsult: () => void; onStartChat: () => void }) {
+function WelcomeCard({
+  onStartConsult,
+  onStartChat,
+  onUseSample,
+}: {
+  onStartConsult: () => void;
+  onStartChat: () => void;
+  onUseSample: (content: string) => void;
+}) {
   return (
-    <div className="flex flex-1 items-center justify-center px-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm dark:border-slate-700 dark:bg-slate-900">
+    <div className="flex flex-1 items-center justify-center overflow-y-auto px-4 py-6">
+      <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm dark:border-slate-700 dark:bg-slate-900 sm:p-8">
         <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-blue-50 dark:bg-blue-900/30">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-8 w-8 text-blue-600 dark:text-blue-400">
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
@@ -36,14 +70,33 @@ function WelcomeCard({ onStartConsult, onStartChat }: { onStartConsult: () => vo
           </svg>
         </div>
         <h2 className="mb-2 text-xl font-semibold text-slate-800 dark:text-slate-100">麻醉科会诊助手</h2>
-        <p className="mb-6 text-sm leading-relaxed text-slate-500 dark:text-slate-400">
-          基于循证医学的麻醉科会诊意见生成工具。<br />
-          在下方输入框输入患者信息或上传病历资料开始会诊，也可进行麻醉医学问答。
+        <p className="mb-4 text-sm leading-relaxed text-slate-500 dark:text-slate-400">
+          Skill 约束 + Tool Calls Agent + 三源文献检索（DeepSeek / 秘塔 / PubMed）<br />
+          输入患者信息 / 上传 PDF·图片，或一键试用脱敏样例
         </p>
-        <div className="flex flex-wrap justify-center gap-2">
-          <button onClick={onStartConsult} className="rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100 active:bg-blue-200 dark:border-blue-800 dark:bg-blue-900/30 dark:text-blue-400 dark:hover:bg-blue-900/50">会诊模式</button>
-          <button onClick={onStartChat} className="rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 active:bg-slate-200 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">问答模式</button>
-          <a href="/settings" className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 active:bg-slate-200 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">API 设置</a>
+        <div className="mb-5 flex flex-wrap justify-center gap-2">
+          <button onClick={onStartConsult} className="rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-900/30 dark:text-blue-400">会诊模式</button>
+          <button onClick={onStartChat} className="rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300">问答模式</button>
+          <a href="/settings" className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300">API 设置</a>
+        </div>
+        <div className="border-t border-slate-100 pt-4 text-left dark:border-slate-800">
+          <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-400">演示样例（脱敏）</p>
+          <div className="space-y-2">
+            {SAMPLE_CASES.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => {
+                  onStartConsult();
+                  onUseSample(c.content);
+                }}
+                className="flex w-full flex-col rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/60 dark:border-slate-700 dark:bg-slate-800/60 dark:hover:border-blue-700 dark:hover:bg-blue-950/30"
+              >
+                <span className="text-sm font-medium text-slate-800 dark:text-slate-100">{c.title}</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">{c.summary}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     </div>
@@ -75,63 +128,89 @@ function ErrorToast({ message, onDismiss }: { message: string; onDismiss: () => 
   );
 }
 
-// --- Search indicator ---
-
-function SearchIndicator({ sources }: { sources: string[] }) {
-  return (
-    <div className="flex items-center gap-2 border-b border-blue-100 bg-blue-50 px-4 py-2.5 text-sm text-blue-700 dark:border-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
-      <svg className="h-4 w-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-      </svg>
-      正在检索医学文献（{sources.join(' + ')}），请稍候...
-    </div>
-  );
-}
-
 // --- Main ---
-/* PLACEHOLDER:MAIN */
 
 export default function Home() {
   const [messages, setMessages] = useState<ChatMessageType[]>([]);
   const [mode, setMode] = useState<ChatMode>('consultation');
   const [litConfig, setLitConfig] = useState<LiteratureConfig>({
-    enabled: false,
-    sources: ['metaso', 'pubmed'],
+    enabled: true,
+    sources: ['deepseek', 'metaso', 'pubmed'],
   });
   const [isStreaming, setIsStreaming] = useState(false);
-  const [searchingLiterature, setSearchingLiterature] = useState(false);
-  const [searchingSources, setSearchingSources] = useState<string[]>([]);
+  const [workflowSteps, setWorkflowSteps] = useState<WorkflowStepState[]>([]);
+  const [workflowVisible, setWorkflowVisible] = useState(false);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [patientForm, setPatientForm] = useState<PatientFormData>(EMPTY_PATIENT_FORM);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState<string | null>(null);
+  const [seedContent, setSeedContent] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const assistantMsgRef = useRef<ChatMessageType | null>(null);
   const autoScrollRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
+  /** 当前进行中的生成所属对话；防止极端竞态把流式结果写进别的会话 */
+  const streamingConvIdRef = useRef<string | null>(null);
+  const activeConvIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    setSettings(loadSettings());
+    activeConvIdRef.current = activeConvId;
+  }, [activeConvId]);
+
+  useEffect(() => {
+    const s = loadSettings();
+    setSettings(s);
     setConversations(listConversations());
     const stored = localStorage.getItem('theme');
     const isDark = stored === 'dark' || (stored !== 'light' && matchMedia('(prefers-color-scheme:dark)').matches);
     setDarkMode(isDark);
-    // Load saved literature config
     try {
       const savedLitConfig = localStorage.getItem('litConfig');
-      if (savedLitConfig) setLitConfig(JSON.parse(savedLitConfig));
+      if (savedLitConfig) {
+        const parsed = JSON.parse(savedLitConfig) as LiteratureConfig;
+        // 兼容旧配置：补齐 deepseek 源
+        if (!parsed.sources?.includes('deepseek')) {
+          parsed.sources = ['deepseek', ...(parsed.sources || ['metaso', 'pubmed'])];
+        }
+        setLitConfig(parsed);
+      }
     } catch { /* ignore */ }
+    try {
+      const savedForm = localStorage.getItem('patientForm');
+      if (savedForm) setPatientForm(JSON.parse(savedForm));
+    } catch { /* ignore */ }
+    setHydrated(true);
   }, []);
 
-  // Persist literature config
   useEffect(() => {
     localStorage.setItem('litConfig', JSON.stringify(litConfig));
   }, [litConfig]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    localStorage.setItem('patientForm', JSON.stringify(patientForm));
+  }, [patientForm, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    setSettings((prev) => {
+      if (!prev) return prev;
+      const text = formatPatientForm(patientForm);
+      if (prev.patientInfo === text) return prev;
+      const next = { ...prev, patientInfo: text };
+      saveSettings(next);
+      return next;
+    });
+  }, [patientForm, hydrated]);
+
+  const patientInfoText = formatPatientForm(patientForm);
 
   useEffect(() => {
     const el = chatContainerRef.current;
@@ -159,63 +238,142 @@ export default function Home() {
     });
   }, []);
 
-  /* PLACEHOLDER:HISTORY */
   const refreshHistory = useCallback(() => {
     setConversations(listConversations());
   }, []);
 
-  const saveCurrentConversation = useCallback((msgs: ChatMessageType[], convId: string | null, chatMode: ChatMode) => {
-    if (msgs.length === 0 || !convId) return;
-    const existing = conversations.find((c) => c.id === convId);
-    const conv: Conversation = {
-      id: convId,
-      title: generateTitle(msgs),
-      mode: chatMode,
-      messages: msgs,
-      createdAt: existing?.createdAt || Date.now(),
-      updatedAt: Date.now(),
-    };
-    saveConversation(conv);
-    refreshHistory();
-  }, [conversations, refreshHistory]);
+  const saveCurrentConversation = useCallback(
+    (
+      msgs: ChatMessageType[],
+      convId: string | null,
+      chatMode: ChatMode,
+      form: PatientFormData = patientForm
+    ) => {
+      if (msgs.length === 0 || !convId) return;
+      const existing = conversations.find((c) => c.id === convId);
+      const conv: Conversation = {
+        id: convId,
+        title: generateTitle(msgs),
+        mode: chatMode,
+        messages: msgs,
+        patientForm: { ...form },
+        createdAt: existing?.createdAt || Date.now(),
+        updatedAt: Date.now(),
+      };
+      saveConversation(conv);
+      refreshHistory();
+    },
+    [conversations, refreshHistory, patientForm]
+  );
+
+  const resetEphemeralUi = useCallback(() => {
+    assistantMsgRef.current = null;
+    setWorkflowVisible(false);
+    setErrorMsg(null);
+  }, []);
 
   const handleNewChat = useCallback(() => {
     if (isStreaming) return;
     if (messages.length > 0 && activeConvId) {
-      saveCurrentConversation(messages, activeConvId, mode);
+      saveCurrentConversation(messages, activeConvId, mode, patientForm);
     }
     setMessages([]);
     setActiveConvId(null);
-    assistantMsgRef.current = null;
+    setPatientForm(EMPTY_PATIENT_FORM);
+    resetEphemeralUi();
     setSidebarOpen(false);
-  }, [isStreaming, messages, activeConvId, mode, saveCurrentConversation]);
+  }, [isStreaming, messages, activeConvId, mode, patientForm, saveCurrentConversation, resetEphemeralUi]);
 
-  const handleSelectConversation = useCallback((id: string) => {
-    if (isStreaming) return;
-    if (messages.length > 0 && activeConvId) {
-      saveCurrentConversation(messages, activeConvId, mode);
-    }
-    const conv = conversations.find((c) => c.id === id);
-    if (!conv) return;
-    setMessages(conv.messages);
-    setMode(conv.mode);
-    setActiveConvId(conv.id);
-    assistantMsgRef.current = null;
-    setSidebarOpen(false);
-  }, [isStreaming, messages, activeConvId, mode, conversations, saveCurrentConversation]);
+  const handleSelectConversation = useCallback(
+    (id: string) => {
+      if (isStreaming) return;
+      if (messages.length > 0 && activeConvId) {
+        saveCurrentConversation(messages, activeConvId, mode, patientForm);
+      }
+      const conv = conversations.find((c) => c.id === id);
+      if (!conv) return;
+      setMessages(conv.messages);
+      setMode(conv.mode);
+      setActiveConvId(conv.id);
+      // 按对话恢复表单；旧记录无快照则清空，避免 A 的表单串到 B
+      setPatientForm(conv.patientForm ? { ...EMPTY_PATIENT_FORM, ...conv.patientForm } : EMPTY_PATIENT_FORM);
+      resetEphemeralUi();
+      setSidebarOpen(false);
+    },
+    [
+      isStreaming,
+      messages,
+      activeConvId,
+      mode,
+      patientForm,
+      conversations,
+      saveCurrentConversation,
+      resetEphemeralUi,
+    ]
+  );
 
-  const handleDeleteConversations = useCallback((ids: string[]) => {
-    deleteConversations(ids);
-    if (activeConvId && ids.includes(activeConvId)) {
-      setMessages([]);
-      setActiveConvId(null);
-      assistantMsgRef.current = null;
-    }
+  const handleDeleteConversations = useCallback(
+    (ids: string[]) => {
+      deleteConversations(ids);
+      if (activeConvId && ids.includes(activeConvId)) {
+        setMessages([]);
+        setActiveConvId(null);
+        setPatientForm(EMPTY_PATIENT_FORM);
+        resetEphemeralUi();
+      }
+      refreshHistory();
+    },
+    [activeConvId, refreshHistory, resetEphemeralUi]
+  );
+
+  const handleClearAllHistory = useCallback(() => {
+    clearAllConversations();
+    setMessages([]);
+    setActiveConvId(null);
+    setPatientForm(EMPTY_PATIENT_FORM);
+    resetEphemeralUi();
     refreshHistory();
-  }, [activeConvId, refreshHistory]);
+  }, [refreshHistory, resetEphemeralUi]);
 
   const handleStartConsult = useCallback(() => { setMode('consultation'); }, []);
   const handleStartChat = useCallback(() => { setMode('freeChat'); }, []);
+  const handleUseSample = useCallback((content: string) => {
+    setSeedContent(content);
+  }, []);
+
+  const conversationTitle = useCallback(() => {
+    // 导出用更长标题（首行病例），侧边栏仍用较短 generateTitle
+    return generateTitle(messages, 72) || '未命名对话';
+  }, [messages]);
+
+  const handleExportMarkdown = useCallback(() => {
+    if (messages.length === 0) return;
+    const title = conversationTitle();
+    const md = buildConversationMarkdown({ title, mode, messages });
+    downloadTextFile(defaultExportFilename(title), md);
+  }, [messages, mode, conversationTitle]);
+
+  const handleExportPrint = useCallback(() => {
+    if (messages.length === 0) return;
+    openConversationPrintView({ title: conversationTitle(), mode, messages });
+  }, [messages, mode, conversationTitle]);
+
+  const handleStop = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    streamingConvIdRef.current = null;
+    setIsStreaming(false);
+    setWorkflowVisible(false);
+    if (assistantMsgRef.current && !assistantMsgRef.current.content.trim()) {
+      assistantMsgRef.current = {
+        ...assistantMsgRef.current,
+        content: '（已停止生成）',
+      };
+      setMessages((prev) =>
+        prev.map((m) => (m.id === assistantMsgRef.current!.id ? { ...assistantMsgRef.current! } : m))
+      );
+    }
+  }, []);
 
   const handleEditMessage = useCallback((msgId: string) => {
     if (isStreaming) return;
@@ -226,15 +384,13 @@ export default function Home() {
     setEditingContent(editedMsg.content);
   }, [isStreaming, messages]);
 
-  /* PLACEHOLDER:SEARCH_HELPERS */
-
-  // --- Search PubMed ---
-  const searchPubMed = useCallback(async (query: string): Promise<Citation[]> => {
+  const searchPubMed = useCallback(async (query: string, signal?: AbortSignal): Promise<Citation[]> => {
     try {
       const res = await fetch('/api/pubmed', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, maxResults: 8 }),
+        signal,
       });
       if (!res.ok) {
         console.warn('[PubMed] 搜索失败:', res.status);
@@ -252,6 +408,7 @@ export default function Home() {
         source: 'pubmed' as const,
       }));
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
       const msg = err instanceof Error ? err.message : '未知错误';
       console.warn('[PubMed] 搜索异常:', msg);
       setErrorMsg(`PubMed 文献检索出错: ${msg}`);
@@ -260,7 +417,7 @@ export default function Home() {
   }, []);
 
   // --- Search Metaso ---
-  const searchMetaso = useCallback(async (query: string, multiQuery: boolean): Promise<{ content: string; citations: Citation[] }> => {
+  const searchMetaso = useCallback(async (query: string, multiQuery: boolean, signal?: AbortSignal): Promise<{ content: string; citations: Citation[] }> => {
     try {
       const metasoKey = settings?.metasoApiKey || '';
       const fetchBody: Record<string, unknown> = { query, multiQuery };
@@ -271,6 +428,7 @@ export default function Home() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(fetchBody),
+        signal,
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
@@ -292,9 +450,10 @@ export default function Home() {
         },
         onDone: () => {},
         onError: () => {},
-      });
+      }, signal);
       return { content, citations };
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
       const msg = err instanceof Error ? err.message : '未知错误';
       console.warn('[Metaso] 搜索异常:', msg);
       setErrorMsg(`秘塔学术检索出错: ${msg}`);
@@ -302,13 +461,61 @@ export default function Home() {
     }
   }, [settings?.metasoApiKey]);
 
-  /* PLACEHOLDER:SEND_HANDLER */
-  const handleSend = useCallback(
-    async (userContent: string) => {
-      if (isStreaming || !settings) return;
-      if (!userContent.trim()) return;
+  const searchDeepSeekWeb = useCallback(async (query: string, oriQuestion?: string, signal?: AbortSignal): Promise<Citation[]> => {
+    try {
+      const provider = settings ? getActiveProvider(settings) : null;
+      const res = await fetch('/api/deepseek-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query,
+          ori_question: (oriQuestion || '').slice(0, 128),
+          count: 8,
+          apiKey: provider?.apiKey || '',
+        }),
+        signal,
+      });
+      if (!res.ok) {
+        console.warn('[DeepSeek Search]', res.status);
+        setErrorMsg('DeepSeek 联网搜索失败，已跳过该数据源');
+        return [];
+      }
+      const data = await res.json();
+      return (data.articles || []).map((a: Citation) => ({
+        ...a,
+        source: 'deepseek' as const,
+      }));
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
+      console.warn('[DeepSeek Search]', err);
+      setErrorMsg('DeepSeek 联网搜索异常，已跳过该数据源');
+      return [];
+    }
+  }, [settings]);
 
-      // Sensitive word detection
+  const fetchDeepSeekPage = useCallback(async (url: string, signal?: AbortSignal) => {
+    try {
+      const provider = settings ? getActiveProvider(settings) : null;
+      const res = await fetch('/api/deepseek-fetch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, apiKey: provider?.apiKey || '' }),
+        signal,
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return { title: String(data.title || ''), content: String(data.content || '') };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
+      return null;
+    }
+  }, [settings]);
+
+  const handleSend = useCallback(
+    async (userContent: string, sendOptions?: { images?: MessageImage[] }) => {
+      if (isStreaming || !settings) return;
+      if (!userContent.trim() && !(sendOptions?.images?.length)) return;
+
       const sensitiveHit = detectSensitiveWord(userContent);
       if (sensitiveHit) {
         setErrorMsg('您的输入包含敏感词汇，请重新提问。');
@@ -324,183 +531,215 @@ export default function Home() {
         setActiveConvId(convId);
       }
 
-      const userMsg: ChatMessageType = { id: Date.now().toString(), role: 'user', content: userContent, timestamp: Date.now() };
+      const images = sendOptions?.images;
+      const userMsg: ChatMessageType = {
+        id: Date.now().toString(),
+        role: 'user',
+        content: userContent,
+        images,
+        timestamp: Date.now(),
+      };
       const assistantMsg: ChatMessageType = { id: (Date.now() + 1).toString(), role: 'assistant', content: '', timestamp: Date.now() };
 
       assistantMsgRef.current = assistantMsg;
       autoScrollRef.current = true;
       setMessages((prev) => [...prev, userMsg, assistantMsg]);
       setIsStreaming(true);
+      streamingConvIdRef.current = convId;
+      activeConvIdRef.current = convId;
 
-      let finalUserContent = userContent;
-      let literatureCitations: Citation[] = [];
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const { signal } = controller;
 
-      // Step 1: Literature search
-      const shouldSearch = mode === 'consultation' || litConfig.enabled;
-      const activeSources = litConfig.sources;
+      /** 仅当仍停留在本轮所属对话时才写 UI，避免串会话 */
+      const stillOnThisConv = () =>
+        streamingConvIdRef.current === convId && activeConvIdRef.current === convId;
 
-      if (shouldSearch && activeSources.length > 0) {
-        const sourceLabels = activeSources.map((s) => s === 'pubmed' ? 'PubMed' : '秘塔学术');
-        setSearchingSources(sourceLabels);
-        setSearchingLiterature(true);
+      const patchAssistant = (next: ChatMessageType) => {
+        if (!stillOnThisConv()) return;
+        assistantMsgRef.current = next;
+        setMessages((prev) => prev.map((m) => (m.id === assistantMsg.id ? { ...next } : m)));
+      };
 
-        try {
-          // Step 1a: Ask LLM to generate search strategy
-          let metasoQueries: string[] = [];
-          let pubmedQuery = '';
-          let keyConcerns: string[] = [];
+      const endStream = () => {
+        setWorkflowSteps((prev) => setWorkflowStep(prev, 'generating', 'done'));
+        setIsStreaming(false);
+        abortRef.current = null;
+        streamingConvIdRef.current = null;
+        setTimeout(() => setWorkflowVisible(false), 1200);
+      };
+
+      const markStopped = () => {
+        if (stillOnThisConv() && assistantMsgRef.current && !assistantMsgRef.current.content.trim()) {
+          patchAssistant({ ...assistantMsgRef.current, content: '（已停止生成）' });
+        }
+        endStream();
+        setWorkflowVisible(false);
+      };
+
+      try {
+        let finalUserContent = userContent;
+        let literatureCitations: Citation[] = [];
+
+        // 联网检索：总开关 + 源；总结/改写类追问自动跳过，避免检索跑偏
+        const activeSources = litConfig.sources.length
+          ? litConfig.sources
+          : (['deepseek', 'metaso', 'pubmed'] as LiteratureConfig['sources']);
+        const isFollowUp = messages.some((m) => m.role === 'assistant' && m.content.trim());
+        const skipLitIntent = shouldSkipLiteratureSearch(userContent, isFollowUp);
+        const withLiterature =
+          litConfig.enabled && activeSources.length > 0 && !skipLitIntent;
+
+        if (skipLitIntent && litConfig.enabled) {
+          setErrorMsg('本轮为总结/确认类追问，已自动跳过联网检索（基于上文作答）');
+        }
+
+        let steps = createInitialWorkflow(withLiterature);
+        setWorkflowSteps(steps);
+        setWorkflowVisible(true);
+
+        if (withLiterature) {
           try {
-            const provider = settings ? getActiveProvider(settings) : null;
-            const strategyBody: Record<string, unknown> = { userInput: userContent };
-            if (provider && (provider.apiKey || provider.apiUrl || provider.model)) {
-              if (provider.apiUrl) strategyBody.apiUrl = provider.apiUrl;
-              if (provider.apiKey) strategyBody.apiKey = provider.apiKey;
-              if (provider.model) strategyBody.model = provider.model;
-            }
-            const strategyRes = await fetch('/api/search-strategy', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(strategyBody),
+            const provider = getActiveProvider(settings);
+            steps = setWorkflowStep(steps, 'planning', 'active', 'Tool Calls 规划');
+            setWorkflowSteps(steps);
+
+            await Promise.resolve();
+            if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+            steps = setWorkflowStep(steps, 'planning', 'done');
+            steps = setWorkflowStep(steps, 'searching', 'active', 'Agent 调工具');
+            setWorkflowSteps(steps);
+
+            const conversationContext = isFollowUp
+              ? buildAgentConversationContext(messages)
+              : undefined;
+
+            const agentResult = await runSearchAgent({
+              userInput: userContent,
+              conversationContext,
+              sources: activeSources,
+              provider: provider
+                ? { apiUrl: provider.apiUrl, apiKey: provider.apiKey, model: provider.model }
+                : undefined,
+              executor: {
+                deepseekSearch: (q, ori) => searchDeepSeekWeb(q, ori, signal),
+                deepseekFetch: (url) => fetchDeepSeekPage(url, signal),
+                metasoSearch: (q) => searchMetaso(q, false, signal),
+                pubmedSearch: (q) => searchPubMed(q, signal),
+              },
+              signal,
+              onTrace: (item) => {
+                setWorkflowSteps((prev) =>
+                  setWorkflowStep(prev, 'searching', 'active', item.summary.slice(0, 36))
+                );
+              },
             });
-            if (strategyRes.ok) {
-              const strategy = await strategyRes.json();
-              metasoQueries = strategy.metaso_queries || [];
-              pubmedQuery = strategy.pubmed_query || '';
-              keyConcerns = strategy.key_concerns || [];
-              console.log('[SearchStrategy] LLM生成检索策略:', { metasoQueries, pubmedQuery, keyConcerns });
+
+            steps = setWorkflowStep(
+              steps,
+              'searching',
+              'done',
+              `${agentResult.toolTrace.length} 次工具`
+            );
+            steps = setWorkflowStep(steps, 'filtering', 'active', '相关度过滤');
+            setWorkflowSteps(steps);
+
+            // 追问时并入上文病例文本做相关度过滤，避免短句打分失真
+            const filterQuery = buildLiteratureFilterQuery(messages, userContent);
+            literatureCitations = filterRelevantCitations(agentResult.citations, filterQuery, 10);
+
+            steps = setWorkflowStep(steps, 'filtering', 'done', `保留 ${literatureCitations.length}`);
+            setWorkflowSteps(steps);
+
+            if (agentResult.metasoContent || literatureCitations.length > 0 || agentResult.agentSummary) {
+              const parts: string[] = [];
+              if (agentResult.toolTrace.length > 0) {
+                parts.push(
+                  `[Agent工具轨迹]\n${agentResult.toolTrace.map((t, i) => `${i + 1}. ${t.summary}`).join('\n')}`
+                );
+              }
+              if (agentResult.metasoContent) {
+                parts.push(`[秘塔学术检索结果]\n${agentResult.metasoContent}`);
+              }
+              if (literatureCitations.length > 0) {
+                const n = literatureCitations.length;
+                parts.push(
+                  `[参考文献/联网结果]（仅允许引用编号 1–${n}，禁止编造超出范围的编号）\n${formatNumberedCitations(literatureCitations)}`
+                );
+              }
+              if (agentResult.agentSummary) {
+                parts.push(`[检索Agent小结]\n${agentResult.agentSummary}`);
+              }
+              parts.push(`[用户问题]\n${userContent}`);
+              if (isFollowUp) {
+                parts.push(
+                  '这是多轮对话中的追问。请结合上文已讨论内容作答，不要无故重复整份会诊意见；必要时可补充或修正。'
+                );
+              }
+              parts.push(
+                [
+                  '请结合以上检索结果与工具证据生成会诊意见或回答。',
+                  '引用格式必须为 [参考文献 k]，且 k 必须出现在上方列表中；无关结果请忽略。',
+                  '具体剂量/评分/PPO 等数字可以给出，但须有依据或写出计算过程；禁止无依据编造。',
+                  '若不同来源或与上文结论冲突：必须写明「证据分歧」、说明更采信哪一方及理由（近年版指南/共识优先），无法判定则明确不确定并建议核对原文；不要静默忽略冲突。',
+                ].join('')
+              );
+              finalUserContent = parts.join('\n\n');
             }
           } catch (err) {
-            console.warn('[SearchStrategy] LLM检索策略生成失败，使用关键词回退:', err);
-          }
-
-          // Step 1b: Run literature searches with LLM strategy (or fallback)
-          const searchPromises: Promise<{ content: string; citations: Citation[] }>[] = [];
-
-          if (activeSources.includes('metaso')) {
-            if (metasoQueries.length > 0) {
-              // Use LLM-generated queries: search each query and merge results
-              const metasoPromises = metasoQueries.map((q) => searchMetaso(q, false));
-              searchPromises.push(
-                Promise.allSettled(metasoPromises).then((results) => {
-                  let content = '';
-                  const citations: Citation[] = [];
-                  for (const r of results) {
-                    if (r.status === 'fulfilled') {
-                      if (r.value.content) content += (content ? '\n\n---\n\n' : '') + r.value.content;
-                      for (const c of r.value.citations) {
-                        if (!citations.some((e) => e.link === c.link)) {
-                          citations.push(c);
-                        }
-                      }
-                    }
-                  }
-                  return { content, citations };
-                })
-              );
-            } else {
-              // Fallback: use original query with multi-query mode
-              searchPromises.push(
-                searchMetaso(userContent, mode === 'consultation')
-              );
-            }
-          } else {
-            searchPromises.push(Promise.resolve({ content: '', citations: [] }));
-          }
-
-          if (activeSources.includes('pubmed')) {
-            // Use LLM-generated PubMed query, or fall back to keyword extraction
-            const finalPubmedQuery = pubmedQuery || buildPubMedQuery(userContent);
-            searchPromises.push(
-              searchPubMed(finalPubmedQuery).then((citations) => ({
-                content: '',
-                citations,
-              }))
+            if (err instanceof Error && err.name === 'AbortError') throw err;
+            console.warn('[SearchAgent]', err);
+            setErrorMsg('联网检索 Agent 出错，将基于对话上下文直接生成回复');
+            steps = steps.map((s) =>
+              s.id === 'generating' ? s : { ...s, status: s.status === 'pending' ? 'skipped' : s.status }
             );
-          } else {
-            searchPromises.push(Promise.resolve({ content: '', citations: [] }));
+            setWorkflowSteps(steps);
           }
-
-          const [metasoResult, pubmedResult] = await Promise.allSettled(searchPromises);
-
-          // Collect Metaso results
-          let metasoContent = '';
-          if (metasoResult.status === 'fulfilled') {
-            metasoContent = metasoResult.value.content;
-            literatureCitations.push(...metasoResult.value.citations);
-          }
-
-          // Collect PubMed results
-          if (pubmedResult.status === 'fulfilled') {
-            literatureCitations.push(...pubmedResult.value.citations);
-          }
-
-          // Filter out irrelevant citations to improve answer quality
-          // Append LLM key concerns to user input for better relevance matching
-          const filterInput = keyConcerns.length > 0
-            ? userContent + ' ' + keyConcerns.join(' ')
-            : userContent;
-          literatureCitations = filterRelevantCitations(literatureCitations, filterInput, 10);
-
-          // Build enriched user content
-          if (metasoContent || literatureCitations.length > 0) {
-            const parts: string[] = [];
-
-            if (metasoContent) {
-              parts.push(`[秘塔学术检索结果]\n${metasoContent}`);
-            }
-
-            if (literatureCitations.length > 0) {
-              const citationsText = literatureCitations.map((c, i) => {
-                const srcTag = c.source === 'pubmed' ? '[PubMed]' : '[秘塔学术]';
-                return `[${i + 1}] ${srcTag} ${c.title}${c.journal ? ' · ' + c.journal : ''} - ${c.link}`;
-              }).join('\n');
-              parts.push(`[参考文献]\n${citationsText}`);
-            }
-
-            parts.push(`[用户问题]\n${userContent}`);
-            if (keyConcerns.length > 0) {
-              parts.push(`[麻醉核心关注点]\n${keyConcerns.map((c, i) => `${i + 1}. ${c}`).join('\n')}`);
-            }
-            parts.push('请结合以上文献检索结果和参考文献，生成会诊意见或回答问题。引用文献时请标注来源编号。注意：只引用与患者病情和问题直接相关的文献，忽略不相关的文献。');
-
-            finalUserContent = parts.join('\n\n');
-          }
-        } catch {
-          setErrorMsg('文献检索出错，将不使用文献直接生成回复');
+        } else if (isFollowUp) {
+          finalUserContent = skipLitIntent
+            ? buildSkipLitFollowUpNote(userContent)
+            : `${userContent}\n\n（说明：用户关闭了本轮联网检索。请严格基于此前对话中的患者信息与建议作答，保持前后一致。）`;
         }
 
-        setSearchingLiterature(false);
-        setSearchingSources([]);
-      }
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
 
-      // Step 2: Build messages
-      const systemContent = mode === 'consultation' ? buildConsultationSystemPrompt() : FREE_CHAT_SYSTEM_PROMPT;
-      const apiMessages: { role: string; content: string }[] = [{ role: 'system', content: systemContent }];
-      const currentMessages = [...messages, userMsg];
-      for (const m of currentMessages) {
-        if (m.id === userMsg.id) {
-          apiMessages.push({ role: 'user', content: finalUserContent });
-        } else if (m.role !== 'system') {
-          apiMessages.push({ role: m.role, content: m.content });
-        }
-      }
+        steps = setWorkflowStep(steps, 'generating', 'active', mode === 'consultation' ? '会诊意见' : '回答');
+        setWorkflowSteps(steps);
 
-      // Step 3: Call chat API
-      try {
+        const systemContent =
+          mode === 'consultation'
+            ? buildConsultationSystemPrompt(patientInfoText || undefined)
+            : FREE_CHAT_SYSTEM_PROMPT;
+
+        const historyForApi = [...messages, userMsg];
+        const apiMessages = buildApiMessages({
+          systemContent,
+          history: historyForApi,
+          latestUser: userMsg,
+          latestUserText: finalUserContent,
+        });
+
         const provider = getActiveProvider(settings);
         const chatBody: Record<string, unknown> = { messages: apiMessages };
-        // If user has configured any of apiUrl/apiKey/model, use their config
-        // (even if wrong — let them see errors so they can fix it)
         if (provider && (provider.apiKey || provider.apiUrl || provider.model)) {
           if (provider.apiUrl) chatBody.apiUrl = provider.apiUrl;
           if (provider.apiKey) chatBody.apiKey = provider.apiKey;
-          if (provider.model) chatBody.model = provider.model;
+          if (images?.length && !isVisionModel(provider.model)) {
+            chatBody.model = VISION_MODEL;
+          } else if (provider.model) {
+            chatBody.model = provider.model;
+          }
+        } else if (images?.length) {
+          chatBody.model = VISION_MODEL;
         }
 
         const chatRes = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(chatBody),
+          signal,
         });
 
         if (!chatRes.ok) {
@@ -515,54 +754,95 @@ export default function Home() {
             friendlyMsg = 'AI 服务暂时不可用，请稍后重试';
           }
           setErrorMsg(friendlyMsg);
-          assistantMsgRef.current = { ...assistantMsgRef.current!, content: `**错误**: ${friendlyMsg}` };
-          setMessages((prev) => prev.map((m) => m.id === assistantMsg.id ? { ...assistantMsgRef.current! } : m));
-          setIsStreaming(false);
+          patchAssistant({ ...assistantMsgRef.current!, content: `**错误**: ${friendlyMsg}` });
+          endStream();
           return;
         }
 
-        await parseSSEStream(chatRes, {
-          onContent: (chunk) => {
-            assistantMsgRef.current = { ...assistantMsgRef.current!, content: assistantMsgRef.current!.content + chunk };
-            setMessages((prev) => prev.map((m) => m.id === assistantMsg.id ? { ...assistantMsgRef.current! } : m));
+        await parseSSEStream(
+          chatRes,
+          {
+            onContent: (chunk) => {
+              if (!stillOnThisConv() || !assistantMsgRef.current) return;
+              patchAssistant({
+                ...assistantMsgRef.current,
+                content: assistantMsgRef.current.content + chunk,
+              });
+            },
+            onReasoning: (chunk) => {
+              if (!stillOnThisConv() || !assistantMsgRef.current) return;
+              patchAssistant({
+                ...assistantMsgRef.current,
+                reasoning: (assistantMsgRef.current.reasoning || '') + chunk,
+              });
+            },
+            onDone: () => {
+              if (!stillOnThisConv() || !assistantMsgRef.current) {
+                endStream();
+                return;
+              }
+              const raw = assistantMsgRef.current.content || '';
+              const cleaned = sanitizeCitationMarkers(raw, literatureCitations.length);
+              patchAssistant({
+                ...assistantMsgRef.current,
+                content: cleaned,
+                ...(literatureCitations.length > 0 ? { citations: literatureCitations } : {}),
+              });
+              setWorkflowSteps((prev) => setWorkflowStep(prev, 'generating', 'done'));
+              setIsStreaming(false);
+              abortRef.current = null;
+              streamingConvIdRef.current = null;
+              setTimeout(() => setWorkflowVisible(false), 1800);
+            },
+            onError: (error) => {
+              let friendlyErr = error;
+              if (error.includes('network') || error.includes('fetch')) {
+                friendlyErr = '网络连接中断，请检查网络后重试';
+              } else if (error.includes('timeout')) {
+                friendlyErr = '请求超时，请稍后重试';
+              }
+              setErrorMsg(friendlyErr);
+              if (stillOnThisConv() && assistantMsgRef.current) {
+                patchAssistant({
+                  ...assistantMsgRef.current,
+                  content: assistantMsgRef.current.content + `\n\n**错误**: ${friendlyErr}`,
+                });
+              }
+              endStream();
+            },
           },
-          onReasoning: (chunk) => {
-            assistantMsgRef.current = { ...assistantMsgRef.current!, reasoning: (assistantMsgRef.current!.reasoning || '') + chunk };
-            setMessages((prev) => prev.map((m) => m.id === assistantMsg.id ? { ...assistantMsgRef.current! } : m));
-          },
-          onDone: () => {
-            if (literatureCitations.length > 0) {
-              assistantMsgRef.current = { ...assistantMsgRef.current!, citations: literatureCitations };
-              setMessages((prev) => prev.map((m) => m.id === assistantMsg.id ? { ...assistantMsgRef.current! } : m));
-            }
-            setIsStreaming(false);
-          },
-          onError: (error) => {
-            let friendlyErr = error;
-            if (error.includes('network') || error.includes('fetch')) {
-              friendlyErr = '网络连接中断，请检查网络后重试';
-            } else if (error.includes('timeout')) {
-              friendlyErr = '请求超时，请稍后重试';
-            }
-            setErrorMsg(friendlyErr);
-            assistantMsgRef.current = { ...assistantMsgRef.current!, content: assistantMsgRef.current!.content + `\n\n**错误**: ${friendlyErr}` };
-            setMessages((prev) => prev.map((m) => m.id === assistantMsg.id ? { ...assistantMsgRef.current! } : m));
-            setIsStreaming(false);
-          },
-        });
+          signal
+        );
       } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          markStopped();
+          return;
+        }
         const errMsg = err instanceof Error ? err.message : '未知错误';
         let friendlyErr = errMsg;
         if (errMsg.includes('Failed to fetch') || errMsg.includes('NetworkError')) {
           friendlyErr = '无法连接到服务器，请检查网络连接';
         }
         setErrorMsg(friendlyErr);
-        assistantMsgRef.current = { ...assistantMsgRef.current!, content: `**错误**: ${friendlyErr}` };
-        setMessages((prev) => prev.map((m) => m.id === assistantMsg.id ? { ...assistantMsgRef.current! } : m));
-        setIsStreaming(false);
+        if (stillOnThisConv() && assistantMsgRef.current) {
+          patchAssistant({ ...assistantMsgRef.current, content: `**错误**: ${friendlyErr}` });
+        }
+        endStream();
       }
     },
-    [isStreaming, settings, mode, litConfig, messages, activeConvId, searchMetaso, searchPubMed]
+    [
+      isStreaming,
+      settings,
+      mode,
+      litConfig,
+      messages,
+      activeConvId,
+      searchMetaso,
+      searchPubMed,
+      searchDeepSeekWeb,
+      fetchDeepSeekPage,
+      patientInfoText,
+    ]
   );
 
   // Save conversation when streaming ends
@@ -570,18 +850,18 @@ export default function Home() {
     if (!isStreaming && messages.length > 0 && activeConvId) {
       saveCurrentConversation(messages, activeConvId, mode);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isStreaming]);
+  }, [isStreaming, messages, activeConvId, mode, saveCurrentConversation]);
 
-  const inputPlaceholder = searchingLiterature
-    ? '正在检索文献...'
+  const inputPlaceholder = workflowVisible && isStreaming
+    ? 'Agent 工作流执行中...'
     : isStreaming
       ? '正在生成回复...'
       : mode === 'consultation'
-        ? '输入患者信息开始会诊，支持上传病历资料...'
+        ? '输入患者信息开始会诊，支持 PDF/图片自动提取...'
         : '输入麻醉相关问题...';
 
-  /* PLACEHOLDER:RENDER */
+  const activeProvider = settings ? getActiveProvider(settings) : undefined;
+
   return (
     <div className="flex h-dvh">
       <Sidebar
@@ -591,6 +871,7 @@ export default function Home() {
         onSelect={handleSelectConversation}
         onNew={handleNewChat}
         onDelete={handleDeleteConversations}
+        onClearAll={handleClearAllHistory}
         onClose={() => setSidebarOpen(false)}
       />
 
@@ -616,6 +897,35 @@ export default function Home() {
               </svg>
               <span className="hidden sm:inline">新对话</span>
             </button>
+            {messages.length > 0 && (
+              <div className="ml-1 flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleExportMarkdown}
+                  disabled={isStreaming}
+                  className="flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+                  title="导出整段对话为 Markdown"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                    <path d="M10.75 2.75a.75.75 0 0 0-1.5 0v8.69L6.3 8.49a.75.75 0 0 0-1.1 1.02l4.25 4.5a.75.75 0 0 0 1.1 0l4.25-4.5a.75.75 0 0 0-1.1-1.02l-2.95 3.12V2.75Z" />
+                    <path d="M3.5 12.75a.75.75 0 0 0-1.5 0v2.5A2.75 2.75 0 0 0 4.75 18h10.5A2.75 2.75 0 0 0 18 15.25v-2.5a.75.75 0 0 0-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5Z" />
+                  </svg>
+                  <span className="hidden sm:inline">导出MD</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportPrint}
+                  disabled={isStreaming}
+                  className="flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+                  title="打印 / 另存为 PDF"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                    <path fillRule="evenodd" d="M5 2.75C5 1.784 5.784 1 6.75 1h6.5c.966 0 1.75.784 1.75 1.75v3.552c.377.046.75.12 1.116.223A2.25 2.25 0 0 1 18 8.75v4.5A2.25 2.25 0 0 1 15.75 15.5h-.25v1.75A1.75 1.75 0 0 1 13.75 19h-7.5A1.75 1.75 0 0 1 4.5 17.25V15.5h-.25A2.25 2.25 0 0 1 2 13.25v-4.5A2.25 2.25 0 0 1 3.884 6.525c.366-.103.74-.177 1.116-.223V2.75ZM6.5 4h7V2.75a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25V4ZM5.75 14h8.5v3.25a.25.25 0 0 1-.25.25h-8a.25.25 0 0 1-.25-.25V14Z" clipRule="evenodd" />
+                  </svg>
+                  <span className="hidden sm:inline">打印</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="hidden sm:block">
@@ -624,9 +934,8 @@ export default function Home() {
 
           <div className="flex items-center gap-2 sm:gap-3">
             <LiteratureSelector
-              config={mode === 'consultation' ? { ...litConfig, enabled: true } : litConfig}
+              config={litConfig}
               onChange={(cfg) => setLitConfig(cfg)}
-              forcedOn={mode === 'consultation'}
             />
             <button onClick={toggleDarkMode} className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200" title={darkMode ? '浅色模式' : '深色模式'}>
               {darkMode ? (
@@ -652,12 +961,14 @@ export default function Home() {
           <ModeToggle mode={mode} onChange={setMode} />
         </div>
 
-        {/* Literature search indicator */}
-        {searchingLiterature && <SearchIndicator sources={searchingSources} />}
+        <AgentWorkflowBar steps={workflowSteps} visible={workflowVisible} />
 
-        {/* Chat area or welcome */}
         {messages.length === 0 ? (
-          <WelcomeCard onStartConsult={handleStartConsult} onStartChat={handleStartChat} />
+          <WelcomeCard
+            onStartConsult={handleStartConsult}
+            onStartChat={handleStartChat}
+            onUseSample={handleUseSample}
+          />
         ) : (
           <div ref={chatContainerRef} className="flex-1 overflow-y-auto px-4 py-4">
             <div className="mx-auto max-w-3xl space-y-4">
@@ -669,10 +980,36 @@ export default function Home() {
           </div>
         )}
 
-        {/* Input area */}
         <div className="border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-900">
           <div className="mx-auto max-w-3xl">
-            <ChatInput onSend={handleSend} disabled={isStreaming} placeholder={inputPlaceholder} editingContent={editingContent} />
+            {mode === 'consultation' && (
+              <PatientForm value={patientForm} onChange={setPatientForm} disabled={isStreaming} />
+            )}
+            {isStreaming && (
+              <div className="mb-2 flex justify-center">
+                <button
+                  type="button"
+                  onClick={handleStop}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-100 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-900/50"
+                >
+                  <span className="h-2 w-2 rounded-sm bg-red-500" />
+                  停止生成
+                </button>
+              </div>
+            )}
+            <ChatInput
+              onSend={handleSend}
+              disabled={isStreaming}
+              placeholder={inputPlaceholder}
+              editingContent={editingContent}
+              seedContent={seedContent}
+              onSeedConsumed={() => setSeedContent(null)}
+              extractOptions={{
+                apiUrl: activeProvider?.apiUrl,
+                apiKey: activeProvider?.apiKey,
+                model: VISION_MODEL,
+              }}
+            />
           </div>
         </div>
       </div>

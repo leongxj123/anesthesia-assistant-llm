@@ -10,10 +10,11 @@ interface SidebarProps {
   onSelect: (id: string) => void;
   onNew: () => void;
   onDelete: (ids: string[]) => void;
+  onClearAll?: () => void;
   onClose: () => void;
 }
 
-export default function Sidebar({ open, conversations, activeId, onSelect, onNew, onDelete, onClose }: SidebarProps) {
+export default function Sidebar({ open, conversations, activeId, onSelect, onNew, onDelete, onClearAll, onClose }: SidebarProps) {
   const [batchMode, setBatchMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
@@ -107,7 +108,7 @@ export default function Sidebar({ open, conversations, activeId, onSelect, onNew
         </div>
 
         {/* New chat button */}
-        <div className="px-3 py-2">
+        <div className="space-y-2 px-3 py-2">
           <button
             onClick={onNew}
             className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 active:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
@@ -117,6 +118,16 @@ export default function Sidebar({ open, conversations, activeId, onSelect, onNew
             </svg>
             新对话
           </button>
+          {onClearAll && conversations.length > 0 && (
+            <button
+              onClick={() => {
+                if (confirm('确认清空全部本地历史？此操作不可恢复。')) onClearAll();
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30 dark:hover:text-red-400"
+            >
+              清空本地历史（隐私）
+            </button>
+          )}
         </div>
 
         {/* Batch actions bar */}

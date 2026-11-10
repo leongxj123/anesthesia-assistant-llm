@@ -89,6 +89,20 @@ body {
 }
 
 /* Markdown general styling */
+.chat-markdown strong {
+  font-weight: 700;
+  color: inherit;
+}
+
+.chat-markdown em {
+  font-style: italic;
+}
+
+.chat-markdown del {
+  text-decoration: line-through;
+  opacity: 0.85;
+}
+
 .chat-markdown p {
   margin: 0.375rem 0;
 }

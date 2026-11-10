@@ -1,9 +1,14 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { AppSettings, APIProvider } from '@/lib/types';
-import { loadSettings, saveSettings } from '@/lib/settings';
+import {
+  loadSettings,
+  saveSettings,
+  getDefaultSettings,
+  subscribeSettings,
+} from '@/lib/settings';
 import { DEFAULT_PROVIDERS } from '@/lib/constants';
 
 function Toast({ message, onClose }: { message: string; onClose: () => void }) {
@@ -20,26 +25,24 @@ function Toast({ message, onClose }: { message: string; onClose: () => void }) {
 }
 
 export default function SettingsPage() {
-  const [providers, setProviders] = useState<APIProvider[]>([]);
-  const [activeProviderId, setActiveProviderId] = useState('');
-  const [metasoApiKey, setMetasoApiKey] = useState('');
+  const stored = useSyncExternalStore(subscribeSettings, loadSettings, getDefaultSettings);
+  const [draft, setDraft] = useState<AppSettings | null>(null);
+  const settings = draft ?? stored;
+  const { providers, activeProviderId, metasoApiKey } = settings;
   const [toast, setToast] = useState('');
-
-  useEffect(() => {
-    const settings = loadSettings();
-    setProviders(settings.providers);
-    setActiveProviderId(settings.activeProviderId);
-    setMetasoApiKey(settings.metasoApiKey || '');
-  }, []);
 
   function showToast(msg: string) {
     setToast(msg);
   }
 
+  function patch(partial: Partial<AppSettings>) {
+    setDraft({ ...settings, ...partial });
+  }
+
   function updateProvider(id: string, field: keyof APIProvider, value: string) {
-    setProviders((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, [field]: value } : p))
-    );
+    patch({
+      providers: providers.map((p) => (p.id === id ? { ...p, [field]: value } : p)),
+    });
   }
 
   function addProvider() {
@@ -50,22 +53,21 @@ export default function SettingsPage() {
       apiKey: '',
       model: '',
     };
-    setProviders((prev) => [...prev, newProvider]);
+    patch({ providers: [...providers, newProvider] });
   }
 
   function deleteProvider(id: string) {
-    setProviders((prev) => {
-      const next = prev.filter((p) => p.id !== id);
-      if (activeProviderId === id && next.length > 0) {
-        setActiveProviderId(next[0].id);
-      }
-      return next;
+    const next = providers.filter((p) => p.id !== id);
+    patch({
+      providers: next,
+      activeProviderId:
+        activeProviderId === id && next.length > 0 ? next[0].id : activeProviderId,
     });
   }
 
   function saveApiSettings() {
-    const settings = loadSettings();
-    saveSettings({ ...settings, providers, activeProviderId, metasoApiKey });
+    saveSettings(settings);
+    setDraft(null);
     showToast('API 配置已保存');
   }
 
@@ -77,18 +79,14 @@ export default function SettingsPage() {
       metasoApiKey: '',
     };
     saveSettings(defaults);
-    setProviders(defaults.providers);
-    setActiveProviderId(defaults.activeProviderId);
-    setMetasoApiKey('');
+    setDraft(null);
     showToast('已恢复默认设置');
   }
 
-  // RENDER
   return (
     <div className="mx-auto max-w-3xl px-4 py-4 sm:py-8">
       {toast && <Toast message={toast} onClose={() => setToast('')} />}
 
-      {/* Back link */}
       <Link
         href="/"
         className="mb-6 inline-flex items-center gap-1 text-sm text-slate-500 transition-colors hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
@@ -101,7 +99,6 @@ export default function SettingsPage() {
 
       <h1 className="mb-8 text-2xl font-bold text-slate-800 dark:text-slate-100">设置</h1>
 
-      {/* Section 1: API Provider Configuration */}
       <section className="mb-10">
         <h2 className="mb-1 text-lg font-semibold text-slate-700 dark:text-slate-200">API 配置</h2>
         <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
@@ -118,11 +115,10 @@ export default function SettingsPage() {
                   : 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800'
               }`}
             >
-              {/* Provider header row */}
               <div className="mb-4 flex items-center justify-between">
                 <button
                   type="button"
-                  onClick={() => setActiveProviderId(provider.id)}
+                  onClick={() => patch({ activeProviderId: provider.id })}
                   className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                     activeProviderId === provider.id
                       ? 'bg-blue-600 text-white'
@@ -145,7 +141,6 @@ export default function SettingsPage() {
                 )}
               </div>
 
-              {/* Provider fields */}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">名称</label>
@@ -209,7 +204,6 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      {/* Section 1.5: Metaso API Key */}
       <section className="mb-10">
         <h2 className="mb-1 text-lg font-semibold text-slate-700 dark:text-slate-200">秘塔学术 API 配置</h2>
         <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
@@ -220,8 +214,8 @@ export default function SettingsPage() {
             <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">秘塔学术 API Key</label>
             <input
               type="password"
-              value={metasoApiKey}
-              onChange={(e) => setMetasoApiKey(e.target.value)}
+              value={metasoApiKey || ''}
+              onChange={(e) => patch({ metasoApiKey: e.target.value })}
               placeholder="Bearer token..."
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition-colors focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
             />
@@ -232,20 +226,21 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      {/* Section 2: Usage Tips */}
       <section className="mb-10 rounded-xl border border-blue-100 bg-blue-50/30 p-5 dark:border-blue-800 dark:bg-blue-900/20">
         <h2 className="mb-2 text-lg font-semibold text-slate-700 dark:text-slate-200">使用说明</h2>
         <ul className="space-y-1.5 text-sm text-slate-600 dark:text-slate-400">
-          <li>- 在主页聊天框直接输入患者信息或上传病历资料即可开始会诊</li>
-          <li>- 支持上传 .txt 文件作为患者资料</li>
-          <li>- 每次会诊是独立对话，点击「新对话」可开始新的会诊</li>
-          <li>- 开启「文献检索」后会自动搜索相关医学文献辅助生成意见</li>
-          <li>- 切换「问答模式」可进行非会诊的麻醉医学问答</li>
-          <li>- 所有对话自动保存到历史记录，可从左侧边栏浏览</li>
+          <li>- 会诊模式：可填写结构化患者信息，或粘贴病例 / 上传附件</li>
+          <li>- 附件可多选；图片缩略图右上角可单张删除，亦可「全部清除」</li>
+          <li>- 附件：.txt / PDF 文本提取；图片使用 deepseek-flash Vision，并参与多轮对话</li>
+          <li>- 「联网检索」可随时开关；开启后可选 DeepSeek 联网 / 秘塔 / PubMed</li>
+          <li>- 多轮追问建议关闭联网，基于上文连续对话；需要补证据时再打开</li>
+          <li>- Agent 工作流：检索规划 → 工具检索 → 相关过滤 → 增强生成</li>
+          <li>- 欢迎页提供脱敏样例，可一键演示评测病例</li>
+          <li>- 侧边栏可「清空本地历史」，病历默认仅存本机浏览器</li>
+          <li>- 输出仅供临床参考，不构成诊疗建议</li>
         </ul>
       </section>
 
-      {/* Section 3: Quick Reset */}
       <section className="mb-10 rounded-xl border border-red-100 bg-red-50/30 p-5 dark:border-red-800 dark:bg-red-900/20">
         <h2 className="mb-1 text-lg font-semibold text-slate-700 dark:text-slate-200">重置</h2>
         <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
