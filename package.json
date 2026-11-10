@@ -6,24 +6,28 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "tsx --test lib/history.test.ts lib/agent-tools.test.ts lib/build-api-messages.test.ts lib/sensitive-filter.test.ts lib/markdown-normalize.test.ts lib/export-conversation.test.ts lib/query-intent.test.ts lib/citation-utils.test.ts lib/relevance-filter.test.ts lib/citation-quality.test.ts lib/ocr-sanitize.test.ts",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "marked": "^18.2.0",
     "next": "16.2.3",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1",
-    "uuid": "^13.0.0"
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
+    "@types/marked": "^5.0.2",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.2.3",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }
