@@ -1,6 +1,14 @@
 'use client';
 
-import { useState, useRef, useCallback, useLayoutEffect, KeyboardEvent, ChangeEvent } from 'react';
+import {
+  useState,
+  useRef,
+  useCallback,
+  useLayoutEffect,
+  KeyboardEvent,
+  ChangeEvent,
+  DragEvent,
+} from 'react';
 import { extractPdfText, extractImageText } from '@/lib/file-extract';
 
 /** 约 6–7 行 text-sm；再高则框内滚动，避免挤占对话区 */
@@ -61,11 +69,13 @@ export default function ChatInput({
   const [value, setValue] = useState('');
   const [files, setFiles] = useState<AttachedFile[]>([]);
   const [extracting, setExtracting] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [seenEditing, setSeenEditing] = useState(editingContent);
   const [seenSeed, setSeenSeed] = useState(seedContent);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortMapRef = useRef<Map<string, AbortController>>(new Map());
+  const dragDepthRef = useRef(0);
 
   // 渲染中同步外部注入文案（React 推荐写法，避免 effect 内 setState）
   if (editingContent !== seenEditing) {
@@ -152,12 +162,9 @@ export default function ChatInput({
     [handleSend]
   );
 
-  const handleFileChange = useCallback(
-    async (e: ChangeEvent<HTMLInputElement>) => {
-      const selected = e.target.files;
-      if (!selected) return;
-      const list = Array.from(selected);
-      e.target.value = '';
+  const ingestFiles = useCallback(
+    async (list: File[]) => {
+      if (list.length === 0 || disabled) return;
 
       setExtracting(true);
 
@@ -314,7 +321,63 @@ export default function ChatInput({
       }
       setExtracting(false);
     },
-    [extractOptions]
+    [disabled, extractOptions]
+  );
+
+  const handleFileChange = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const selected = e.target.files;
+      if (!selected) return;
+      const list = Array.from(selected);
+      e.target.value = '';
+      await ingestFiles(list);
+    },
+    [ingestFiles]
+  );
+
+  const handleDragEnter = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (disabled || files.length >= MAX_ATTACHMENTS) return;
+      if (![...e.dataTransfer.types].includes('Files')) return;
+      dragDepthRef.current += 1;
+      setDragOver(true);
+    },
+    [disabled, files.length]
+  );
+
+  const handleDragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragOver(false);
+  }, []);
+
+  const handleDragOver = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (disabled || files.length >= MAX_ATTACHMENTS) {
+        e.dataTransfer.dropEffect = 'none';
+        return;
+      }
+      e.dataTransfer.dropEffect = 'copy';
+    },
+    [disabled, files.length]
+  );
+
+  const handleDrop = useCallback(
+    async (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragDepthRef.current = 0;
+      setDragOver(false);
+      if (disabled || files.length >= MAX_ATTACHMENTS) return;
+      const list = Array.from(e.dataTransfer.files || []);
+      await ingestFiles(list);
+    },
+    [disabled, files.length, ingestFiles]
   );
 
   const hasExtracting = files.some((f) => f.status === 'extracting');
@@ -325,7 +388,20 @@ export default function ChatInput({
   const otherFiles = files.filter((f) => !f.isImage);
 
   return (
-    <div className="space-y-2">
+    <div
+      className="relative space-y-2"
+      onDragEnter={handleDragEnter}
+      onDragLeave={handleDragLeave}
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
+    >
+      {dragOver && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl border-2 border-dashed border-blue-400 bg-blue-50/90 dark:border-blue-500 dark:bg-blue-950/80">
+          <p className="text-sm font-medium text-blue-700 dark:text-blue-200">
+            松开以上传 .txt / PDF / 图片
+          </p>
+        </div>
+      )}
       {files.length > 0 && (
         <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/50">
           <div className="flex items-center justify-between gap-2">
@@ -433,7 +509,13 @@ export default function ChatInput({
         </div>
       )}
 
-      <div className="flex items-end gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm focus-within:border-slate-400 focus-within:ring-1 focus-within:ring-slate-300 dark:border-slate-600 dark:bg-slate-800 dark:focus-within:border-slate-500">
+      <div
+        className={`flex items-end gap-2 rounded-xl border bg-white px-3 py-2 shadow-sm focus-within:ring-1 dark:bg-slate-800 ${
+          dragOver
+            ? 'border-blue-400 focus-within:border-blue-400 focus-within:ring-blue-300 dark:border-blue-500'
+            : 'border-slate-200 focus-within:border-slate-400 focus-within:ring-slate-300 dark:border-slate-600 dark:focus-within:border-slate-500'
+        }`}
+      >
         <input
           ref={fileInputRef}
           type="file"
@@ -485,8 +567,8 @@ export default function ChatInput({
         </button>
       </div>
       <p className="px-1 text-[11px] text-slate-400 dark:text-slate-500">
-        Enter 发送 · Shift+Enter 换行 · 输入框随内容增高（约 7 行内），更长文字在框内滚动。支持多选 .txt / PDF /
-        图片；传错可删。请注意病历脱敏。
+        Enter 发送 · Shift+Enter 换行 · 可拖拽或点回形针上传 .txt / PDF / 图片（最多 {MAX_ATTACHMENTS}{' '}
+        个，传错可删）。请注意病历脱敏。
       </p>
     </div>
   );
