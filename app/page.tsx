@@ -69,6 +69,7 @@ import {
   openConversationPrintView,
 } from '@/lib/export-conversation';
 import { DEFAULT_SOURCE_WEIGHTS, normalizeSourceWeights } from '@/lib/source-weights';
+import { DEFAULT_METASO_SCOPES, normalizeMetasoScopes } from '@/lib/metaso-search';
 
 const HISTORY_HINT_KEY = 'anesthesia-history-hint-seen';
 
@@ -76,6 +77,7 @@ const DEFAULT_LIT_CONFIG: LiteratureConfig = {
   enabled: true,
   sources: ['deepseek', 'metaso', 'pubmed'],
   sourceWeights: { ...DEFAULT_SOURCE_WEIGHTS },
+  metasoScopes: [...DEFAULT_METASO_SCOPES],
 };
 
 // --- Welcome Card ---
@@ -255,6 +257,14 @@ export default function Home() {
           enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
           sources: sources.length > 0 ? sources : [...DEFAULT_LIT_CONFIG.sources],
           sourceWeights: normalizeSourceWeights(parsed.sourceWeights),
+          metasoScopes: normalizeMetasoScopes(
+            parsed.metasoScopes?.length ? parsed.metasoScopes : s.metasoScopes
+          ),
+        });
+      } else {
+        setLitConfig({
+          ...DEFAULT_LIT_CONFIG,
+          metasoScopes: normalizeMetasoScopes(s.metasoScopes),
         });
       }
     } catch { /* ignore */ }
@@ -592,11 +602,14 @@ export default function Home() {
     }
   }, []);
 
-  // --- Search Metaso ---
+  // --- Search Metaso（官方 /api/v1/search，按开启的 scope 并发）---
   const searchMetaso = useCallback(async (query: string, multiQuery: boolean, signal?: AbortSignal): Promise<{ content: string; citations: Citation[] }> => {
     try {
       const metasoKey = settings?.metasoApiKey || '';
-      const fetchBody: Record<string, unknown> = { query, multiQuery };
+      const scopes = normalizeMetasoScopes(
+        litConfig.metasoScopes?.length ? litConfig.metasoScopes : settings?.metasoScopes
+      );
+      const fetchBody: Record<string, unknown> = { query, multiQuery, scopes };
       if (metasoKey) {
         fetchBody.apiKey = metasoKey;
       }
@@ -606,36 +619,31 @@ export default function Home() {
         body: JSON.stringify(fetchBody),
         signal,
       });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        content?: string;
+        citations?: Citation[];
+      };
       if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        console.warn('[Metaso] 搜索失败:', res.status, errText);
-        setErrorMsg(`秘塔学术检索失败 (HTTP ${res.status})，将使用其他数据源`);
+        console.warn('[Metaso] 搜索失败:', res.status, data.error || '');
+        setErrorMsg(
+          `秘塔检索失败 (HTTP ${res.status})${data.error ? `：${data.error.slice(0, 120)}` : ''}，将使用其他数据源`
+        );
         return { content: '', citations: [] };
       }
-      let content = '';
-      const citations: Citation[] = [];
-      await parseSSEStream(res, {
-        onContent: (chunk) => { content += chunk; },
-        onReasoning: () => {},
-        onCitations: (newCitations) => {
-          for (const c of newCitations) {
-            if (!citations.some((e) => e.link === c.link)) {
-              citations.push({ ...c, source: 'metaso' as const });
-            }
-          }
-        },
-        onDone: () => {},
-        onError: () => {},
-      }, signal);
-      return { content, citations };
+      const citations = (Array.isArray(data.citations) ? data.citations : []).map((c) => ({
+        ...c,
+        source: 'metaso' as const,
+      }));
+      return { content: typeof data.content === 'string' ? data.content : '', citations };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') throw err;
       const msg = err instanceof Error ? err.message : '未知错误';
       console.warn('[Metaso] 搜索异常:', msg);
-      setErrorMsg(`秘塔学术检索出错: ${msg}`);
+      setErrorMsg(`秘塔检索出错: ${msg}`);
       return { content: '', citations: [] };
     }
-  }, [settings?.metasoApiKey]);
+  }, [settings?.metasoApiKey, settings?.metasoScopes, litConfig.metasoScopes]);
 
   const searchDeepSeekWeb = useCallback(async (query: string, oriQuestion?: string, signal?: AbortSignal): Promise<Citation[]> => {
     try {

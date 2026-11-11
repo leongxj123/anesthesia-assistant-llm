@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useSyncExternalStore } from 'react';
-import { AppSettings, APIProvider } from '@/lib/types';
+import { AppSettings, APIProvider, MetasoScope } from '@/lib/types';
 import {
   loadSettings,
   saveSettings,
@@ -9,6 +9,11 @@ import {
   createDefaultSettings,
   subscribeSettings,
 } from '@/lib/settings';
+import {
+  ALL_METASO_SCOPES,
+  METASO_SCOPE_INFO,
+  normalizeMetasoScopes,
+} from '@/lib/metaso-search';
 
 function Toast({
   message,
@@ -41,6 +46,7 @@ export default function SettingsPage() {
   const settings = draft ?? stored;
   const { providers, activeProviderId, metasoApiKey, replyFactCheckEnabled } = settings;
   const factCheckOn = replyFactCheckEnabled !== false;
+  const metasoScopes = normalizeMetasoScopes(settings.metasoScopes);
   const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'err' } | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
 
@@ -264,13 +270,14 @@ export default function SettingsPage() {
       </section>
 
       <section className="mb-10">
-        <h2 className="mb-1 text-lg font-semibold text-slate-700 dark:text-slate-200">秘塔学术 API 配置</h2>
+        <h2 className="mb-1 text-lg font-semibold text-slate-700 dark:text-slate-200">秘塔检索 API 配置</h2>
         <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-          配置秘塔学术文献检索的 API Key。如不填写，将使用系统默认配置。
+          调用官网 <code className="text-xs">/api/v1/search</code>
+          。可分别开启学术、文库、图片、视频；聊天页「联网」面板也可临时改范围。
         </p>
         <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-800">
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">秘塔学术 API Key</label>
+            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">秘塔 API Key</label>
             <input
               type="password"
               value={metasoApiKey || ''}
@@ -279,8 +286,67 @@ export default function SettingsPage() {
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition-colors focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
             />
             <p className="mt-1.5 text-xs text-slate-400 dark:text-slate-500">
-              用于文献检索功能。填写后将优先使用您的 Key，留空则使用系统默认 Key。
+              填写后优先用您的 Key；留空则用系统默认 Key。改完请点上方「保存 API 配置」。
             </p>
+          </div>
+
+          <div className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-700">
+            <p className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-400">默认检索范围</p>
+            <p className="mb-3 text-[11px] text-slate-400 dark:text-slate-500">
+              默认开学术+文库。图片/视频缺少可核对文字时不宜作剂量依据，请谨慎开启。
+            </p>
+            <div className="space-y-2">
+              {ALL_METASO_SCOPES.map((scope) => {
+                const info = METASO_SCOPE_INFO[scope];
+                const on = metasoScopes.includes(scope);
+                return (
+                  <label
+                    key={scope}
+                    className={`flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors ${
+                      on
+                        ? 'border-purple-200 bg-purple-50/80 dark:border-purple-700 dark:bg-purple-900/20'
+                        : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-900/40'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={() => {
+                        const set = new Set(metasoScopes);
+                        if (set.has(scope)) {
+                          if (set.size <= 1) return;
+                          set.delete(scope);
+                        } else {
+                          set.add(scope);
+                        }
+                        const next = ALL_METASO_SCOPES.filter((s) => set.has(s)) as MetasoScope[];
+                        const nextSettings = { ...settings, metasoScopes: next };
+                        setDraft(nextSettings);
+                        saveSettings(nextSettings);
+                        setDraft(null);
+                        try {
+                          const raw = localStorage.getItem('litConfig');
+                          const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+                          localStorage.setItem(
+                            'litConfig',
+                            JSON.stringify({ ...parsed, metasoScopes: next })
+                          );
+                        } catch {
+                          /* ignore */
+                        }
+                        showToast(`已更新秘塔范围：${next.map((s) => METASO_SCOPE_INFO[s].label).join('、')}`);
+                      }}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-purple-600 focus:ring-purple-500"
+                    />
+                    <span className="min-w-0">
+                      <span className="text-sm font-medium text-slate-700 dark:text-slate-200">{info.label}</span>
+                      <span className="mt-0.5 block text-xs text-slate-500 dark:text-slate-400">{info.desc}</span>
+                      <span className="mt-0.5 block font-mono text-[10px] text-slate-400">scope={scope}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
           </div>
         </div>
       </section>

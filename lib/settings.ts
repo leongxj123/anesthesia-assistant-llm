@@ -1,5 +1,6 @@
 import { AppSettings, APIProvider } from './types';
 import { DEFAULT_PROVIDERS } from './constants';
+import { DEFAULT_METASO_SCOPES, normalizeMetasoScopes } from './metaso-search';
 
 const SETTINGS_KEY = 'anesthesia-assistant-settings';
 const SETTINGS_CHANGE_EVENT = 'anesthesia-settings-change';
@@ -10,6 +11,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   activeProviderId: 'deepseek-chat',
   patientInfo: '',
   metasoApiKey: '',
+  metasoScopes: [...DEFAULT_METASO_SCOPES],
   replyFactCheckEnabled: true,
 };
 
@@ -27,6 +29,7 @@ export function createDefaultSettings(): AppSettings {
     activeProviderId: 'deepseek-chat',
     patientInfo: '',
     metasoApiKey: '',
+    metasoScopes: [...DEFAULT_METASO_SCOPES],
     replyFactCheckEnabled: true,
   };
 }
@@ -58,6 +61,7 @@ function normalizeSettings(parsed: unknown): AppSettings {
     activeProviderId,
     patientInfo: typeof raw.patientInfo === 'string' ? raw.patientInfo : '',
     metasoApiKey: typeof raw.metasoApiKey === 'string' ? raw.metasoApiKey : '',
+    metasoScopes: normalizeMetasoScopes(raw.metasoScopes),
     // 缺省 true：医疗场景默认开启；仅显式 false 时关闭
     replyFactCheckEnabled: raw.replyFactCheckEnabled === false ? false : true,
   };

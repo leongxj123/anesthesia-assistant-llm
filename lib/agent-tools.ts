@@ -79,7 +79,8 @@ export function buildSearchTools(sources: LiteratureSource[]): ToolDef[] {
       type: 'function',
       function: {
         name: 'metaso_scholar_search',
-        description: '秘塔学术检索：中文医学文献、指南解读与学术网页。',
+        description:
+          '秘塔检索：按已开启范围并发查学术论文(scholar)、文库PDF(document)、图片(image)、视频(video)；返回带可核对摘录的条目。',
         parameters: {
           type: 'object',
           properties: {

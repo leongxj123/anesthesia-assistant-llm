@@ -24,7 +24,12 @@ export interface SourcePreviewState {
 
 function sourceLabel(c: Citation): string {
   if (c.source === 'pubmed') return 'PubMed';
-  if (c.source === 'metaso') return '秘塔学术';
+  if (c.source === 'metaso') {
+    if (c.metasoScope === 'document') return '秘塔文库';
+    if (c.metasoScope === 'image') return '秘塔图片';
+    if (c.metasoScope === 'video') return '秘塔视频';
+    return '秘塔学术';
+  }
   if (c.source === 'deepseek') return 'DeepSeek联网';
   return '文献';
 }

@@ -1,31 +1,108 @@
+import {
+  METASO_SEARCH_URL,
+  METASO_SCOPE_INFO,
+  buildMetasoSearchBody,
+  formatMetasoScholarsContent,
+  mapMetasoResponseToCitations,
+  normalizeMetasoScopes,
+  type MetasoSearchResponse,
+} from '@/lib/metaso-search';
+import type { Citation, MetasoScope } from '@/lib/types';
+
 export const runtime = 'edge';
 
 /**
  * Extract multi-query search dimensions from patient info for consultation mode.
- * Splits the user input into multiple focused search queries covering:
- * - Primary diagnosis / comorbidities
- * - Surgical procedure + anesthesia
- * - Medication interactions with anesthesia
  */
 function buildMultiQueries(userInput: string): string[] {
   const queries: string[] = [];
-
-  // Always include the original query (trimmed)
   const trimmed = userInput.slice(0, 500);
   queries.push(trimmed);
 
-  // Try to extract key medical dimensions
-  const diagnosisKeywords = ['高血压', '糖尿病', '冠心病', '心脏', '肝', '肾', '哮喘', 'COPD', '慢阻肺', '脑梗', '脑卒中', '房颤', '心衰', '肺', '甲亢', '甲减', '贫血', '凝血', '血小板', '肥胖', 'BMI', 'ASA', '困难气道', '过敏', '嗜铬细胞瘤', '肺栓塞', '深静脉血栓', '主动脉夹层', '帕金森', '癫痫', '重症肌无力', '肺动脉高压', '心包积液', '前置胎盘', '胰腺炎', '肺结核', '气胸', '红斑狼疮', '强直性脊柱炎', '肝硬化'];
-  const surgeryKeywords = ['手术', '切除', '置换', '修补', '移植', '腔镜', '内镜', '介入', '剖宫产', '骨折', '固定', '清创', '引流'];
-  const medicationKeywords = ['阿司匹林', '华法林', '氯吡格雷', '利伐沙班', '肝素', '胰岛素', '二甲双胍', '降压药', '抗凝', '抗血小板', 'ACEI', 'ARB', 'β受体', '他汀', '激素', '免疫抑制'];
+  const diagnosisKeywords = [
+    '高血压',
+    '糖尿病',
+    '冠心病',
+    '心脏',
+    '肝',
+    '肾',
+    '哮喘',
+    'COPD',
+    '慢阻肺',
+    '脑梗',
+    '脑卒中',
+    '房颤',
+    '心衰',
+    '肺',
+    '甲亢',
+    '甲减',
+    '贫血',
+    '凝血',
+    '血小板',
+    '肥胖',
+    'BMI',
+    'ASA',
+    '困难气道',
+    '过敏',
+    '嗜铬细胞瘤',
+    '肺栓塞',
+    '深静脉血栓',
+    '主动脉夹层',
+    '帕金森',
+    '癫痫',
+    '重症肌无力',
+    '肺动脉高压',
+    '心包积液',
+    '前置胎盘',
+    '胰腺炎',
+    '肺结核',
+    '气胸',
+    '红斑狼疮',
+    '强直性脊柱炎',
+    '肝硬化',
+  ];
+  const surgeryKeywords = [
+    '手术',
+    '切除',
+    '置换',
+    '修补',
+    '移植',
+    '腔镜',
+    '内镜',
+    '介入',
+    '剖宫产',
+    '骨折',
+    '固定',
+    '清创',
+    '引流',
+  ];
+  const medicationKeywords = [
+    '阿司匹林',
+    '华法林',
+    '氯吡格雷',
+    '利伐沙班',
+    '肝素',
+    '胰岛素',
+    '二甲双胍',
+    '降压药',
+    '抗凝',
+    '抗血小板',
+    'ACEI',
+    'ARB',
+    'β受体',
+    '他汀',
+    '激素',
+    '免疫抑制',
+  ];
 
   const foundDiagnoses = diagnosisKeywords.filter((k) => userInput.includes(k));
   const foundSurgeries = surgeryKeywords.filter((k) => userInput.includes(k));
   const foundMedications = medicationKeywords.filter((k) => userInput.includes(k));
 
-  // Build focused queries
   if (foundDiagnoses.length > 0 && foundSurgeries.length > 0) {
-    queries.push(`${foundDiagnoses.join(' ')} 患者 ${foundSurgeries.join(' ')} 麻醉注意事项 围术期管理`);
+    queries.push(
+      `${foundDiagnoses.join(' ')} 患者 ${foundSurgeries.join(' ')} 麻醉注意事项 围术期管理`
+    );
   }
   if (foundDiagnoses.length > 0) {
     queries.push(`${foundDiagnoses.join(' ')} 麻醉风险评估 围术期并发症`);
@@ -34,172 +111,144 @@ function buildMultiQueries(userInput: string): string[] {
     queries.push(`${foundMedications.join(' ')} 围术期用药管理 麻醉药物相互作用`);
   }
 
-  // Deduplicate and limit to 3 queries
   return [...new Set(queries)].slice(0, 3);
 }
 
-async function fetchMetaso(query: string, apiKey: string): Promise<Response> {
-  return fetch('https://metaso.cn/api/v1/chat/completions', {
+async function fetchMetasoSearch(
+  query: string,
+  scope: MetasoScope,
+  apiKey: string,
+  signal?: AbortSignal
+): Promise<
+  | { ok: true; scope: MetasoScope; citations: Citation[]; content: string }
+  | { ok: false; scope: MetasoScope; status: number; error: string }
+> {
+  const upstream = await fetch(METASO_SEARCH_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
       Accept: 'application/json',
     },
-    body: JSON.stringify({
-      model: 'fast_thinking',
-      messages: [{ role: 'user', content: query }],
-      stream: true,
-      conciseSnippet: true,
-      scope: 'scholar',
-    }),
+    body: JSON.stringify(buildMetasoSearchBody(query, scope, 10)),
+    signal,
   });
+
+  const rawText = await upstream.text();
+  if (!upstream.ok) {
+    return {
+      ok: false,
+      scope,
+      status: upstream.status,
+      error: `${METASO_SCOPE_INFO[scope].label}失败: ${upstream.status} - ${rawText.slice(0, 280)}`,
+    };
+  }
+
+  let data: MetasoSearchResponse;
+  try {
+    data = JSON.parse(rawText) as MetasoSearchResponse;
+  } catch {
+    return { ok: false, scope, status: 502, error: `${METASO_SCOPE_INFO[scope].label}返回无法解析` };
+  }
+
+  if (data.error || data.message) {
+    const msg = String(data.error || data.message);
+    return { ok: false, scope, status: 502, error: `${METASO_SCOPE_INFO[scope].label}: ${msg}` };
+  }
+
+  const citations = mapMetasoResponseToCitations(data, scope);
+  return {
+    ok: true,
+    scope,
+    citations,
+    content: formatMetasoScholarsContent(citations),
+  };
+}
+
+function mergeCitations(pools: Citation[][]): Citation[] {
+  const out: Citation[] = [];
+  for (const list of pools) {
+    for (const c of list) {
+      if (!c.link) continue;
+      if (out.some((e) => e.link === c.link && e.metasoScope === c.metasoScope)) continue;
+      out.push(c);
+    }
+  }
+  return out;
 }
 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const query = body.query || '';
+    const query = typeof body.query === 'string' ? body.query : '';
     const multiQuery = body.multiQuery === true;
     const apiKey = body.apiKey || process.env.METASO_API_KEY || '';
+    const scopes = normalizeMetasoScopes(body.scopes);
 
     if (!apiKey) {
-      return new Response(JSON.stringify({ error: '未配置秘塔API Key' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return Response.json({ error: '未配置秘塔API Key' }, { status: 400 });
+    }
+    if (!query.trim()) {
+      return Response.json({ error: 'query 不能为空' }, { status: 400 });
     }
 
-    // Single query mode: stream directly
-    if (!multiQuery) {
-      const upstream = await fetchMetaso(query, apiKey);
-      if (!upstream.ok) {
-        const errText = await upstream.text();
-        return new Response(JSON.stringify({ error: `秘塔API请求失败: ${upstream.status} - ${errText}` }), {
-          status: upstream.status,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      return new Response(upstream.body, {
-        headers: {
-          'Content-Type': 'text/event-stream',
-          'Cache-Control': 'no-cache',
-          Connection: 'keep-alive',
-        },
-      });
-    }
-
-    // Multi-query mode: run multiple searches, merge results, stream as SSE
-    const queries = buildMultiQueries(query);
-
-    // Fetch all queries in parallel
-    const responses = await Promise.allSettled(queries.map((q) => fetchMetaso(q, apiKey)));
-
-    // Collect all response bodies
-    const bodies: ReadableStream<Uint8Array>[] = [];
-    for (const result of responses) {
-      if (result.status === 'fulfilled' && result.value.ok && result.value.body) {
-        bodies.push(result.value.body);
+    // multiQuery 只扩学术向查询词；每个 query × 每个 scope 并发（限制总量）
+    const queries = multiQuery ? buildMultiQueries(query) : [query.slice(0, 500)];
+    const jobs: Array<{ q: string; scope: MetasoScope }> = [];
+    for (const q of queries) {
+      for (const scope of scopes) {
+        jobs.push({ q, scope });
       }
     }
+    // 防止爆炸：最多 3 queries × 4 scopes = 12；再裁到 8
+    const capped = jobs.slice(0, 8);
 
-    if (bodies.length === 0) {
-      return new Response(JSON.stringify({ error: '所有文献检索查询均失败' }), {
-        status: 502,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    const results = await Promise.allSettled(
+      capped.map((job) => fetchMetasoSearch(job.q, job.scope, apiKey, req.signal))
+    );
+
+    const okPools: Citation[][] = [];
+    const contents: string[] = [];
+    const errors: string[] = [];
+    const scopeHits: Partial<Record<MetasoScope, number>> = {};
+
+    for (const result of results) {
+      if (result.status !== 'fulfilled') {
+        errors.push(result.reason instanceof Error ? result.reason.message : '网络错误');
+        continue;
+      }
+      if (!result.value.ok) {
+        errors.push(result.value.error);
+        continue;
+      }
+      okPools.push(result.value.citations);
+      scopeHits[result.value.scope] =
+        (scopeHits[result.value.scope] || 0) + result.value.citations.length;
+      if (result.value.content) contents.push(result.value.content);
     }
 
-    // If only one succeeded, stream it directly
-    if (bodies.length === 1) {
-      return new Response(bodies[0], {
-        headers: {
-          'Content-Type': 'text/event-stream',
-          'Cache-Control': 'no-cache',
-          Connection: 'keep-alive',
-        },
-      });
+    if (okPools.length === 0) {
+      return Response.json(
+        { error: errors[0] || '秘塔检索失败', details: errors, scopes },
+        { status: 502 }
+      );
     }
 
-    // Multiple results: read all, merge, re-emit as SSE
-    const encoder = new TextEncoder();
-    const stream = new ReadableStream({
-      async start(controller) {
-        const allCitations: unknown[] = [];
-        const allContents: string[] = [];
-
-        for (const body of bodies) {
-          const reader = body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = '';
-          let content = '';
-
-          try {
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              buffer += decoder.decode(value, { stream: true });
-
-              const lines = buffer.split('\n');
-              buffer = lines.pop() || '';
-
-              for (const line of lines) {
-                if (!line.startsWith('data: ')) continue;
-                const data = line.slice(6).trim();
-                if (data === '[DONE]') continue;
-                try {
-                  const parsed = JSON.parse(data);
-                  const delta = parsed.choices?.[0]?.delta;
-                  if (delta?.content) content += delta.content;
-                  if (delta?.citations) {
-                    for (const c of delta.citations) {
-                      if (!allCitations.some((e: unknown) => (e as { link?: string }).link === c.link)) {
-                        allCitations.push(c);
-                      }
-                    }
-                  }
-                } catch { /* skip malformed */ }
-              }
-            }
-          } catch { /* stream error, continue with what we have */ }
-
-          if (content) allContents.push(content);
-        }
-
-        // Emit merged citations first
-        if (allCitations.length > 0) {
-          const citationEvent = {
-            choices: [{ delta: { citations: allCitations } }],
-          };
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(citationEvent)}\n\n`));
-        }
-
-        // Emit merged content
-        const mergedContent = allContents.join('\n\n---\n\n');
-        if (mergedContent) {
-          const contentEvent = {
-            choices: [{ delta: { content: mergedContent } }],
-          };
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(contentEvent)}\n\n`));
-        }
-
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-        controller.close();
-      },
-    });
-
-    return new Response(stream, {
-      headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive',
-      },
+    const citations = mergeCitations(okPools);
+    return Response.json({
+      content: contents.join('\n\n---\n\n'),
+      citations,
+      scopes,
+      scopeHits,
+      queryCount: queries.length,
+      jobCount: capped.length,
+      okCount: okPools.length,
     });
   } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return Response.json({ error: 'aborted' }, { status: 499 });
+    }
     const message = err instanceof Error ? err.message : 'Unknown error';
-    return new Response(JSON.stringify({ error: message }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return Response.json({ error: message }, { status: 500 });
   }
 }

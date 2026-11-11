@@ -10,7 +10,13 @@ export function formatNumberedCitations(citations: Citation[]): string {
           : c.source === 'deepseek'
             ? '[DeepSeek联网]'
             : c.source === 'metaso'
-              ? '[秘塔学术]'
+              ? c.metasoScope === 'document'
+                ? '[秘塔文库]'
+                : c.metasoScope === 'image'
+                  ? '[秘塔图片]'
+                  : c.metasoScope === 'video'
+                    ? '[秘塔视频]'
+                    : '[秘塔学术]'
               : '';
       const snip = (c.snippet || '').trim();
       const extra = snip

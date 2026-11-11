@@ -1,8 +1,14 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
-import { LiteratureConfig, LiteratureSource } from '@/lib/types';
+import { LiteratureConfig, LiteratureSource, MetasoScope } from '@/lib/types';
 import { DEFAULT_SOURCE_WEIGHTS, normalizeSourceWeights } from '@/lib/source-weights';
+import {
+  ALL_METASO_SCOPES,
+  DEFAULT_METASO_SCOPES,
+  METASO_SCOPE_INFO,
+  normalizeMetasoScopes,
+} from '@/lib/metaso-search';
 
 interface LiteratureSelectorProps {
   config: LiteratureConfig;
@@ -11,8 +17,8 @@ interface LiteratureSelectorProps {
 
 const SOURCE_INFO: Record<LiteratureSource, { label: string; desc: string; color: string; bgColor: string }> = {
   metaso: {
-    label: '秘塔学术',
-    desc: '中文医学文献，指南解读',
+    label: '秘塔检索',
+    desc: '学术 / 文库 / 图片 / 视频（可分开关）',
     color: 'text-purple-700 dark:text-purple-300',
     bgColor: 'bg-purple-50 border-purple-200 dark:bg-purple-900/30 dark:border-purple-700',
   },
@@ -51,6 +57,7 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
   const isEnabled = config.enabled;
   const activeSources =
     config.sources.length > 0 ? config.sources : (['deepseek', 'metaso', 'pubmed'] as LiteratureSource[]);
+  const metasoScopes = normalizeMetasoScopes(config.metasoScopes ?? DEFAULT_METASO_SCOPES);
 
   const toggleSource = (src: LiteratureSource) => {
     const current = new Set(config.sources);
@@ -61,6 +68,18 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
       current.add(src);
     }
     onChange({ ...config, sources: Array.from(current) as LiteratureSource[], sourceWeights: weights });
+  };
+
+  const toggleMetasoScope = (scope: MetasoScope) => {
+    const set = new Set(metasoScopes);
+    if (set.has(scope)) {
+      if (set.size <= 1) return;
+      set.delete(scope);
+    } else {
+      set.add(scope);
+    }
+    const next = ALL_METASO_SCOPES.filter((s) => set.has(s));
+    onChange({ ...config, metasoScopes: next, sourceWeights: weights });
   };
 
   const toggleEnabled = () => {
@@ -190,6 +209,39 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
                       className="w-11 rounded border border-slate-200 bg-white px-1 py-0.5 text-center text-[11px] text-slate-700 outline-none focus:border-blue-400 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
                     />
                   </div>
+                  {src === 'metaso' && checked && (
+                    <div className="mt-2 space-y-1.5 border-t border-purple-200/60 pt-2 pl-6 dark:border-purple-800/50">
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        秘塔范围（至少开一项；设置页可改默认）
+                      </p>
+                      {ALL_METASO_SCOPES.map((scope) => {
+                        const sInfo = METASO_SCOPE_INFO[scope];
+                        const on = metasoScopes.includes(scope);
+                        return (
+                          <label key={scope} className="flex cursor-pointer items-start gap-2">
+                            <input
+                              type="checkbox"
+                              checked={on}
+                              onChange={() => toggleMetasoScope(scope)}
+                              className="mt-0.5 h-3 w-3 rounded border-slate-300 text-purple-600 focus:ring-purple-500"
+                            />
+                            <span className="min-w-0">
+                              <span
+                                className={`text-[11px] font-medium ${
+                                  on ? 'text-purple-700 dark:text-purple-300' : 'text-slate-500'
+                                }`}
+                              >
+                                {sInfo.label}
+                              </span>
+                              <span className="mt-0.5 block text-[10px] text-slate-400 dark:text-slate-500">
+                                {sInfo.desc}
+                              </span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               );
             })}

@@ -34,7 +34,13 @@ function formatCitationsMarkdown(citations?: Citation[]): string {
         : c.source === 'deepseek'
           ? 'DeepSeek联网'
           : c.source === 'metaso'
-            ? '秘塔学术'
+            ? c.metasoScope === 'document'
+              ? '秘塔文库'
+              : c.metasoScope === 'image'
+                ? '秘塔图片'
+                : c.metasoScope === 'video'
+                  ? '秘塔视频'
+                  : '秘塔学术'
             : '其他';
     const meta = [c.journal, c.date, c.pmid ? `PMID:${c.pmid}` : ''].filter(Boolean).join(' · ');
     const title = c.link ? `[${c.title}](${c.link})` : c.title;
@@ -43,14 +49,22 @@ function formatCitationsMarkdown(citations?: Citation[]): string {
   return `\n\n**参考文献**\n\n${lines.join('\n')}`;
 }
 
-function sourceBadge(source?: string): string {
-  if (source === 'pubmed') {
+function sourceBadge(c: Pick<Citation, 'source' | 'metasoScope'>): string {
+  if (c.source === 'pubmed') {
     return '<span class="badge badge-pubmed">PubMed</span>';
   }
-  if (source === 'metaso') {
-    return '<span class="badge badge-metaso">秘塔学术</span>';
+  if (c.source === 'metaso') {
+    const label =
+      c.metasoScope === 'document'
+        ? '秘塔文库'
+        : c.metasoScope === 'image'
+          ? '秘塔图片'
+          : c.metasoScope === 'video'
+            ? '秘塔视频'
+            : '秘塔学术';
+    return `<span class="badge badge-metaso">${label}</span>`;
   }
-  if (source === 'deepseek') {
+  if (c.source === 'deepseek') {
     return '<span class="badge badge-deepseek">DeepSeek联网</span>';
   }
   return '';
@@ -66,7 +80,7 @@ function citationsToHtml(citations?: Citation[]): string {
       const title = c.link
         ? `<a href="${escapeHtml(c.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.title)}</a>`
         : escapeHtml(c.title);
-      return `<li>${sourceBadge(c.source)}${title}${meta ? `<div class="cite-meta">${escapeHtml(meta)}</div>` : ''}</li>`;
+      return `<li>${sourceBadge(c)}${title}${meta ? `<div class="cite-meta">${escapeHtml(meta)}</div>` : ''}</li>`;
     })
     .join('');
   return `<div class="citations"><h3>参考文献</h3><ol>${items}</ol></div>`;

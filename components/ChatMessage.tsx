@@ -117,7 +117,13 @@ function CitationItem({ citation, index }: { citation: Citation; index: number }
           )}
           {isMetaso && (
             <span className="inline-flex shrink-0 items-center rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:bg-purple-900/50 dark:text-purple-300">
-              秘塔学术
+              {citation.metasoScope === 'document'
+                ? '秘塔文库'
+                : citation.metasoScope === 'image'
+                  ? '秘塔图片'
+                  : citation.metasoScope === 'video'
+                    ? '秘塔视频'
+                    : '秘塔学术'}
             </span>
           )}
           {isDeepseek && (

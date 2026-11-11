@@ -6,11 +6,18 @@ export interface APIProvider {
   model: string;
 }
 
+/** 秘塔 /api/v1/search 的 scope */
+export type MetasoScope = 'scholar' | 'document' | 'image' | 'video';
+
 export interface AppSettings {
   providers: APIProvider[];
   activeProviderId: string;
   patientInfo: string;
   metasoApiKey?: string;
+  /**
+   * 秘塔检索范围（学术/文库/图片/视频）。缺省学术+文库。
+   */
+  metasoScopes?: MetasoScope[];
   /**
    * 回复前事实/数字复核（默认开启）。
    * 流式生成结束后再调一次低温模型，只降级无据数字、不另编数值。
@@ -48,6 +55,8 @@ export interface Citation {
   date?: string;
   authors?: string[];
   source?: 'pubmed' | 'metaso' | 'deepseek';
+  /** 秘塔子类型（学术/文库/图片/视频） */
+  metasoScope?: MetasoScope;
   journal?: string;
   pmid?: string;
   snippet?: string;
@@ -64,6 +73,8 @@ export interface LiteratureConfig {
   sources: LiteratureSource[];
   /** 可选；缺省按秘塔 > PubMed > DeepSeek */
   sourceWeights?: SourceWeights;
+  /** 秘塔开启时使用的检索范围；缺省跟设置页 */
+  metasoScopes?: MetasoScope[];
 }
 
 export type ChatMode = 'consultation' | 'freeChat';

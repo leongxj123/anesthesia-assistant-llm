@@ -1,5 +1,7 @@
 export const DEFAULT_DEEPSEEK_URL = 'https://api.deepseek.com/v1/chat/completions';
+/** @deprecated 文献检索请用 METASO_SEARCH_URL（/api/v1/search），勿再用 chat/completions */
 export const DEFAULT_METASO_URL = 'https://metaso.cn/api/v1/chat/completions';
+export { METASO_SEARCH_URL } from './metaso-search';
 export const DEFAULT_MODEL = 'deepseek-chat';
 export const VISION_MODEL = 'deepseek-flash';
 export const METASO_MODEL = 'fast_thinking';
