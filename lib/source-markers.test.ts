@@ -3,13 +3,22 @@ import { describe, it } from 'node:test';
 import {
   classifySourceMarker,
   decorateSourceMarkersHtml,
+  parseRefIndices,
 } from './source-markers';
+
+describe('parseRefIndices', () => {
+  it('parses multiple indices', () => {
+    assert.deepEqual(parseRefIndices('[参考文献 1,3]'), [1, 3]);
+    assert.deepEqual(parseRefIndices('[参考文献 2、10]'), [2, 10]);
+  });
+});
 
 describe('classifySourceMarker', () => {
   it('classifies literature refs', () => {
     const info = classifySourceMarker('[参考文献 10]');
     assert.equal(info.kind, 'ref');
     assert.equal(info.label, '文献 10');
+    assert.deepEqual(info.refIndices, [10]);
   });
 
   it('classifies skill source', () => {

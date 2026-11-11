@@ -1235,6 +1235,27 @@ export const NEUROLOGICAL_REF = `# 神经系统疾病 & 特殊人群麻醉会诊
 - 适当镇痛和止吐
 - 若症状持续或为非体位性头痛：颅脑CT排查硬膜下血肿`;
 
+/** 供界面「点击 Skill 徽标」查阅的内置知识全文 */
+export function getBuiltinKnowledgeText(): string {
+  return [
+    '# 麻醉会诊 Skill（内置知识）',
+    '',
+    SKILL_MD,
+    '',
+    '---',
+    '',
+    CARDIAC_REF,
+    '',
+    '---',
+    '',
+    PULMONARY_REF,
+    '',
+    '---',
+    '',
+    NEUROLOGICAL_REF,
+  ].join('\n');
+}
+
 export function buildConsultationSystemPrompt(patientInfo?: string): string {
   let prompt = `你是一名经验丰富的麻醉科主治医师，正在进行麻醉科会诊。请严格根据以下技能指南和患者信息，生成规范化、循证化的麻醉科会诊意见。
 
