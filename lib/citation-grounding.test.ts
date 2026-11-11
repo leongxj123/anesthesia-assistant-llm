@@ -39,6 +39,20 @@ describe('isClaimGroundedInCitation', () => {
     const claim = '未充分α阻滞时死亡率曾高达24%~50%，规范准备后降至0~2.9%';
     assert.equal(isClaimGroundedInCitation(claim, cite), true);
   });
+
+  it('keeps topic-matched cite when claim mixes patient numbers absent from snippet', () => {
+    const cite: Citation = {
+      title: '肺癌围术期肺康复训练中国专家共识',
+      snippet:
+        '合并高龄、COPD等高危因素的肺癌手术患者，围术期均应行个体化肺康复训练；术前肺康复可减少并发症。',
+      link: 'https://ex.com/rehab',
+      source: 'deepseek',
+    };
+    // 72岁 / 45%pred 来自病例，摘录没有；但肺康复+COPD+肺癌主题足够
+    const claim =
+      '72岁COPD肺癌患者建议术前肺康复训练以减少围术期肺部并发症，弥散45%pred需个体化评估';
+    assert.equal(isClaimGroundedInCitation(claim, cite), true);
+  });
 });
 
 describe('groundCitationMarkers', () => {

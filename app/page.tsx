@@ -601,7 +601,8 @@ export default function Home() {
     }
   }, []);
 
-  // --- Search Metaso（官方 /api/v1/search，按开启的 scope 并发）---
+  // --- Search Metaso（官方 /api/v1/search；同一轮只提示一次，避免 Agent 多轮狂弹 toast）---
+  const metasoToastAtRef = useRef(0);
   const searchMetaso = useCallback(async (query: string, multiQuery: boolean, signal?: AbortSignal): Promise<{ content: string; citations: Citation[] }> => {
     try {
       const metasoKey = settings?.metasoApiKey || '';
@@ -625,9 +626,16 @@ export default function Home() {
       };
       if (!res.ok) {
         console.warn('[Metaso] 搜索失败:', res.status, data.error || '');
-        setErrorMsg(
-          `秘塔检索失败 (HTTP ${res.status})${data.error ? `：${data.error.slice(0, 120)}` : ''}，将使用其他数据源`
-        );
+        const now = Date.now();
+        if (now - metasoToastAtRef.current > 12_000) {
+          metasoToastAtRef.current = now;
+          const brief = (data.error || '').replace(/\s+/g, ' ').slice(0, 80);
+          setErrorMsg(
+            res.status === 502 || res.status === 503
+              ? `秘塔服务端暂时不可用 (HTTP ${res.status})${brief ? `：${brief}` : ''}，已改用其他数据源`
+              : `秘塔检索失败 (HTTP ${res.status})${brief ? `：${brief}` : ''}，将使用其他数据源`
+          );
+        }
         return { content: '', citations: [] };
       }
       const citations = (Array.isArray(data.citations) ? data.citations : []).map((c) => ({
@@ -639,7 +647,11 @@ export default function Home() {
       if (err instanceof Error && err.name === 'AbortError') throw err;
       const msg = err instanceof Error ? err.message : '未知错误';
       console.warn('[Metaso] 搜索异常:', msg);
-      setErrorMsg(`秘塔检索出错: ${msg}`);
+      const now = Date.now();
+      if (now - metasoToastAtRef.current > 12_000) {
+        metasoToastAtRef.current = now;
+        setErrorMsg(`秘塔检索出错: ${msg}`);
+      }
       return { content: '', citations: [] };
     }
   }, [settings?.metasoApiKey, settings?.metasoScopes, litConfig.metasoScopes]);
@@ -917,17 +929,23 @@ export default function Home() {
               if (hasCites) {
                 const n = literatureCitations.length;
                 parts.push(
-                  `[参考文献/联网结果]（仅允许引用编号 1–${n}。**硬规则**：只有主张中的关键数字/结论能在该条「可核对摘录」或标题里找到对应表述时，才可标 [参考文献 k]；对不上就不要挂编号，改用 Skill 或 [来源: 证据不足/未核实]。禁止把 Skill 内容硬挂文献。一条结论通常 0～2 个编号。）\n${formatNumberedCitations(literatureCitations)}`
+                  `[参考文献/联网结果]（仅允许引用编号 1–${n}。
+**硬规则（用了就必须标）**：
+1. 组织正文时只要采用了某条编号文献的事实/结论/阈值/流程（含改写、概括），该句或该条「依据」**必须**标 [参考文献 k]——用了几篇就标几篇，数量不设上限。
+2. **禁止**「用了文献内容却不标来源」：禁止改写成 Skill、禁止写「不作编号引用/未验证故不挂号」却仍采用其结论。
+3. 仅当主张与该条「可核对摘录/标题」对不上时，才禁止挂该编号；对不上就不要采用该条的具体数字，改用 Skill 或证据不足。
+4. 纯 Skill 路径标 Skill；病例原文数值不必强求出现在摘录里。
+）\n${formatNumberedCitations(literatureCitations)}`
                 );
                 // 有编号列表时才附摘要，并标明不可单独当编号引用，避免散文冒充证据
                 if (agentResult.metasoContent?.trim()) {
                   parts.push(
-                    `[秘塔学术检索原文（未经验证摘要）]\n（仅供理解背景；引用必须使用上方 [参考文献 k]，禁止把本段当作可编号文献。）\n${agentResult.metasoContent}`
+                    `[秘塔学术检索原文（未经验证摘要）]\n（背景理解用。若正文采用了其中与上方编号列表对应的结论，必须标对应 [参考文献 k]，禁止「用了却不标」。不可把本段本身当成新编号。）\n${agentResult.metasoContent}`
                   );
                 }
                 if (agentResult.agentSummary?.trim()) {
                   parts.push(
-                    `[检索Agent小结（未经验证）]\n（不得单独作为 [参考文献 k]；与编号列表冲突时以编号列表为准并写明分歧。）\n${agentResult.agentSummary}`
+                    `[检索Agent小结（未经验证）]\n（写作线索。采用了小结里来自编号文献的结论 → 必须标 [参考文献 k]；与编号列表冲突时以编号列表为准并写明分歧。禁止用了小结内容却不挂号。）\n${agentResult.agentSummary}`
                   );
                 }
               } else {
@@ -948,7 +966,7 @@ export default function Home() {
                   '依据必须三选一，禁止无来源的确定数字（防瞎编）：',
                   '（A）Skill/内置知识→[来源: Skill/内置知识（未核对最新版）]，检索未覆盖也可保留 Skill 内容；',
                   hasCites
-                    ? '（B）主张能在该条可核对摘录/标题中对上→[参考文献 k]；摘录没有的数字禁止挂编号；'
+                    ? '（B）采用了编号文献内容→必须 [参考文献 k]（用了几篇标几篇）；摘录/标题对不上的具体数字禁止挂该号，也禁止悄悄采用；'
                     : '（B）本轮无编号文献→禁止任何 [参考文献 k]；',
                   '（C）既非 Skill 也非检索→只能 [来源: 证据不足/未核实]，或写请核对说明书/指南；禁止标「专家经验」伪装权威，禁止伪装成 Skill/文献，禁止编造确定剂量。',
                   '剂量/评分/PPO 须有 A/B 依据或可复核计算；若 Skill 与检索冲突：写明「证据分歧」与采信理由，勿静默选边。',

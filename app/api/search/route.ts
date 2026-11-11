@@ -114,14 +114,33 @@ function buildMultiQueries(userInput: string): string[] {
   return [...new Set(queries)].slice(0, 3);
 }
 
-async function fetchMetasoSearch(
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      return;
+    }
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(t);
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      },
+      { once: true }
+    );
+  });
+}
+
+/** 秘塔偶发 502/503：短重试一次，避免整轮检索空跑 */
+async function fetchMetasoSearchOnce(
   query: string,
   scope: MetasoScope,
   apiKey: string,
   signal?: AbortSignal
 ): Promise<
   | { ok: true; scope: MetasoScope; citations: Citation[]; content: string }
-  | { ok: false; scope: MetasoScope; status: number; error: string }
+  | { ok: false; scope: MetasoScope; status: number; error: string; retryable: boolean }
 > {
   const upstream = await fetch(METASO_SEARCH_URL, {
     method: 'POST',
@@ -136,10 +155,12 @@ async function fetchMetasoSearch(
 
   const rawText = await upstream.text();
   if (!upstream.ok) {
+    const retryable = upstream.status === 502 || upstream.status === 503 || upstream.status === 429;
     return {
       ok: false,
       scope,
       status: upstream.status,
+      retryable,
       error: `${METASO_SCOPE_INFO[scope].label}失败: ${upstream.status} - ${rawText.slice(0, 280)}`,
     };
   }
@@ -148,12 +169,25 @@ async function fetchMetasoSearch(
   try {
     data = JSON.parse(rawText) as MetasoSearchResponse;
   } catch {
-    return { ok: false, scope, status: 502, error: `${METASO_SCOPE_INFO[scope].label}返回无法解析` };
+    return {
+      ok: false,
+      scope,
+      status: 502,
+      retryable: true,
+      error: `${METASO_SCOPE_INFO[scope].label}返回无法解析`,
+    };
   }
 
   if (data.error || data.message) {
     const msg = String(data.error || data.message);
-    return { ok: false, scope, status: 502, error: `${METASO_SCOPE_INFO[scope].label}: ${msg}` };
+    const retryable = /internal error|timeout|busy|限流|过载/i.test(msg);
+    return {
+      ok: false,
+      scope,
+      status: 502,
+      retryable,
+      error: `${METASO_SCOPE_INFO[scope].label}: ${msg}`,
+    };
   }
 
   const citations = mapMetasoResponseToCitations(data, scope);
@@ -163,6 +197,47 @@ async function fetchMetasoSearch(
     citations,
     content: formatMetasoScholarsContent(citations),
   };
+}
+
+async function fetchMetasoSearch(
+  query: string,
+  scope: MetasoScope,
+  apiKey: string,
+  signal?: AbortSignal
+): Promise<
+  | { ok: true; scope: MetasoScope; citations: Citation[]; content: string }
+  | { ok: false; scope: MetasoScope; status: number; error: string }
+> {
+  let last = await fetchMetasoSearchOnce(query, scope, apiKey, signal);
+  if (last.ok) return last;
+  if (last.retryable) {
+    await sleep(450 + Math.floor(Math.random() * 350), signal);
+    last = await fetchMetasoSearchOnce(query, scope, apiKey, signal);
+    if (last.ok) return last;
+  }
+  return { ok: false, scope: last.scope, status: last.status, error: last.error };
+}
+
+/** 限制对秘塔的并发，降低一波打爆触发 502 的概率 */
+async function mapPool<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let next = 0;
+  const runners = Array.from({ length: Math.min(concurrency, items.length) || 0 }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      try {
+        results[i] = { status: 'fulfilled', value: await worker(items[i]) };
+      } catch (reason) {
+        results[i] = { status: 'rejected', reason };
+      }
+    }
+  });
+  await Promise.all(runners);
+  return results;
 }
 
 function mergeCitations(pools: Citation[][]): Citation[] {
@@ -200,11 +275,11 @@ export async function POST(req: Request) {
         jobs.push({ q, scope });
       }
     }
-    // 防止爆炸：最多 3 queries × 4 scopes = 12；再裁到 8
-    const capped = jobs.slice(0, 8);
+    // 防止爆炸：最多 3 queries × 4 scopes = 12；再裁到 6，且并发≤2（秘塔易 502）
+    const capped = jobs.slice(0, 6);
 
-    const results = await Promise.allSettled(
-      capped.map((job) => fetchMetasoSearch(job.q, job.scope, apiKey, req.signal))
+    const results = await mapPool(capped, 2, (job) =>
+      fetchMetasoSearch(job.q, job.scope, apiKey, req.signal)
     );
 
     const okPools: Citation[][] = [];

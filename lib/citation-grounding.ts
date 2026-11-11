@@ -150,18 +150,21 @@ export function isClaimGroundedInCitation(claim: string, citation: Citation): bo
   for (const a of anchors) {
     if (anchorInBlob(a, blob)) anchorHits += 1;
   }
-  // 正文有具体数字，但摘录/标题一个都对不上 → 无据挂靠
-  if (anchors.length > 0 && anchorHits === 0) return false;
-  // 两个以上关键数字都能在摘录里找到 → 足够让用户核对
-  if (anchorHits >= 2) return true;
 
   const terms = extractClaimTerms(claim).filter((t) => t.length >= 2);
   let termHits = 0;
   for (const t of terms) {
     if (blob.includes(t.toLowerCase())) termHits += 1;
   }
+  const hasStrongTopic =
+    termHits >= 2 || terms.some((t) => t.length >= 4 && blob.includes(t.toLowerCase()));
+
+  // 两个以上关键数字都能在摘录里找到 → 足够让用户核对
+  if (anchorHits >= 2) return true;
   if (anchorHits >= 1 && (termHits >= 1 || terms.length === 0)) return true;
-  // 无数字时：至少 2 个主题词，或 1 个较长专名（≥4 字）在摘录/标题中出现
+  // 无数字，或混有病例自带数值（摘录对不上）但主题词明显命中 → 允许保留挂靠
+  // 仍拒绝「摘录完全无关」：主题词不够则失败（见无关 Table 摘要测例）
+  if (hasStrongTopic && (anchors.length === 0 || anchorHits === 0)) return true;
   if (anchors.length === 0) {
     if (termHits >= 2) return true;
     if (terms.some((t) => t.length >= 4 && blob.includes(t.toLowerCase()))) return true;
