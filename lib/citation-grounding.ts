@@ -142,14 +142,15 @@ function anchorInBlob(anchor: string, blob: string): boolean {
  */
 export function isClaimGroundedInCitation(claim: string, citation: Citation): boolean {
   const blob = citationBlob(citation);
-  if (blob.length < 12) return false;
+  // 短中文题名也允许进入核对（原先 <12 会误杀「嗜铬细胞瘤术前准备」一类标题）
+  if (blob.length < 6) return false;
 
   const anchors = extractClaimAnchors(claim);
   let anchorHits = 0;
   for (const a of anchors) {
     if (anchorInBlob(a, blob)) anchorHits += 1;
   }
-  // 正文有具体数字，但摘录一个都对不上 → 无据挂靠
+  // 正文有具体数字，但摘录/标题一个都对不上 → 无据挂靠
   if (anchors.length > 0 && anchorHits === 0) return false;
   // 两个以上关键数字都能在摘录里找到 → 足够让用户核对
   if (anchorHits >= 2) return true;
@@ -160,7 +161,7 @@ export function isClaimGroundedInCitation(claim: string, citation: Citation): bo
     if (blob.includes(t.toLowerCase())) termHits += 1;
   }
   if (anchorHits >= 1 && (termHits >= 1 || terms.length === 0)) return true;
-  // 无数字时：至少 2 个主题词，或 1 个较长专名（≥4 字）在摘录中出现
+  // 无数字时：至少 2 个主题词，或 1 个较长专名（≥4 字）在摘录/标题中出现
   if (anchors.length === 0) {
     if (termHits >= 2) return true;
     if (terms.some((t) => t.length >= 4 && blob.includes(t.toLowerCase()))) return true;

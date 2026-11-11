@@ -1,5 +1,6 @@
 import type { ApiMessage, Citation } from './types';
 import { formatNumberedCitations } from './citation-utils';
+import { extractClaimAnchors } from './citation-grounding';
 
 export interface FactCheckIssue {
   /** 正文中需划线的原文短片段（须与草稿逐字一致，便于定位） */
@@ -50,15 +51,15 @@ C. 系统会诊 Skill / 内置知识（草稿已标 [来源: Skill/内置知识�
 **既非 A/B/C 的确定剂量、时窗、百分比、指南结论 = 高幻觉风险**。
 
 复核规则（必须遵守）：
-1. **禁止改写正文**：不要输出修改后的全文；系统会原样保留草稿。
+1. **禁止改写正文**：不要输出修改后的全文；系统只保留草稿，划线由客户端用关键数字/短语在原文定位，**不会让你改正文来实现标注**。
 2. **只报告问题**：对无据数字、弱相关硬套引用、与病例矛盾处，写入 issues。
-3. **quote 必须可定位**：每条 issue 的 quote 必须是草稿中连续出现的原文短片段（宜 8～40 字，勿改写、勿加省略号），供界面划线。
+3. **quote 作定位提示**：尽量抄草稿原文短片段（含关键数字/时窗，宜 8～40 字）；若记不清整句，至少写出可检索的数字或专名（如「24%~50%」「43%」「<120/80」）。不要加省略号、不要改写措辞。
 4. **action 只写建议**：如「改为 [来源: 证据不足/未核实]」「删除该 [参考文献 k]」「请核对最新说明书/指南」——供医师参考，系统不会自动套用。
 5. **勿误伤 Skill**：已正确标注的 Skill 路径不要列为问题。
 6. 无问题 → status=ok 且 issues=[]；有问题 → status=revised。
 
 只输出 JSON（不要 Markdown 围栏）：
-{"status":"ok"|"revised","issues":[{"quote":"草稿原文片段","what":"问题说明","action":"建议改法"}]}`;
+{"status":"ok"|"revised","issues":[{"quote":"草稿原文片段或关键数字","what":"问题说明","action":"建议改法"}]}`;
 
 function extractJsonObject(raw: string): string | null {
   if (!raw?.trim()) return null;
@@ -328,31 +329,187 @@ export function parseFactCheckResponse(raw: string, fallbackContent: string): Fa
   }
 }
 
-/**
- * 按 issue.quote 在正文中划线标注（⟪…⟫），不改动其余文字。
- * 长 quote 优先；未命中的 quote 跳过。
- */
-export function applyFactCheckUnderlines(content: string, issues: FactCheckIssue[]): string {
-  if (!content || issues.length === 0) return content;
+const SOURCE_MARK_IN_TEXT = /\[(?:参考文献|来源\s*[:：])/;
 
-  const quotes = [
-    ...new Set(
-      issues
-        .map((i) => (i.quote || '').trim())
-        .filter((q) => q.length >= 4 && content.includes(q))
-    ),
-  ].sort((a, b) => b.length - a.length);
+function hasSourceMarker(text: string): boolean {
+  return SOURCE_MARK_IN_TEXT.test(text);
+}
 
-  if (quotes.length === 0) return content;
-
-  // 避免嵌套：已在 ⟪…⟫ 内的不再套
-  let out = content;
-  for (const q of quotes) {
-    if (out.includes(`⟪${q}⟫`)) continue;
-    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(escaped, 'g'), `⟪${q}⟫`);
+/** 把命中位置扩成短句（去掉来源标记），供划线展示 */
+export function expandSpanAround(
+  content: string,
+  index: number,
+  hitLen: number,
+  maxLen = 48
+): string {
+  if (index < 0 || index >= content.length) return '';
+  const before = content.slice(0, index);
+  const after = content.slice(index + hitLen);
+  const boundaryBefore = Math.max(
+    before.lastIndexOf('。'),
+    before.lastIndexOf('；'),
+    before.lastIndexOf('\n'),
+    before.lastIndexOf('！'),
+    before.lastIndexOf('？'),
+    before.lastIndexOf('，')
+  );
+  let start = boundaryBefore >= 0 ? boundaryBefore + 1 : Math.max(0, index - 16);
+  const afterBoundary = after.search(/[。；\n！？，]/);
+  let end =
+    afterBoundary >= 0
+      ? index + hitLen + afterBoundary
+      : Math.min(content.length, index + hitLen + 24);
+  // 控制长度：过长则夹住命中点
+  if (end - start > maxLen) {
+    const pad = Math.floor((maxLen - hitLen) / 2);
+    start = Math.max(start, index - Math.max(4, pad));
+    end = Math.min(end, start + maxLen);
   }
-  return out;
+  return content
+    .slice(start, end)
+    .replace(/\[(?:参考文献\s*[^\]]+|来源\s*[:：][^\]]+)\]/g, '')
+    .replace(/⟪|⟫/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeForLooseMatch(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/[～—至到]/g, '~')
+    .replace(/％/g, '%')
+    .replace(/＜/g, '<')
+    .replace(/＞/g, '>');
+}
+
+/** 从 issue 文本抽可用于正文定位的候选（数字锚点 + 短中文专名） */
+export function extractLocateCandidates(issue: FactCheckIssue): string[] {
+  const blob = `${issue.quote || ''} ${issue.what || ''}`;
+  const out: string[] = [];
+  const quote = (issue.quote || '').trim();
+  if (quote.length >= 4 && quote.length <= 80 && !hasSourceMarker(quote)) {
+    out.push(quote);
+  }
+  for (const a of extractClaimAnchors(blob)) {
+    if (a.length >= 2) out.push(a);
+  }
+  // 血压/不等式等：<120/80、120/80 mmHg
+  const bp = blob.match(/<?\s*\d{2,3}\s*\/\s*\d{2,3}\s*(?:mmHg)?/gi) || [];
+  for (const b of bp) out.push(b.replace(/\s+/g, ''));
+  // quote/what 里连续中文 3～12 字
+  const cn = blob.match(/[\u4e00-\u9fa5]{3,12}/g) || [];
+  for (const t of cn) {
+    if (
+      !/^(问题|建议|改为|删除|请核对|证据不足|未核实|无据|缺乏|文献|来源|草稿|正文)/.test(t)
+    ) {
+      out.push(t);
+    }
+  }
+  return [...new Set(out)].sort((a, b) => b.length - a.length).slice(0, 12);
+}
+
+/**
+ * 在正文中为单条 issue 定位一段原文（纯本地匹配，不改正文结构）。
+ * 优先精确 quote → 数字/专名锚点 → 扩成短句。
+ */
+export function locateIssueSpan(content: string, issue: FactCheckIssue): string | null {
+  if (!content?.trim()) return null;
+  const plain = content.replace(/⟪|⟫/g, '');
+  const quote = (issue.quote || '').trim();
+  if (quote.length >= 4 && !hasSourceMarker(quote) && plain.includes(quote)) {
+    return quote.length > 56 ? quote.slice(0, 56) : quote;
+  }
+
+  const candidates = extractLocateCandidates(issue);
+  const normPlain = normalizeForLooseMatch(plain);
+
+  for (const cand of candidates) {
+    if (cand.length < 2) continue;
+    if (hasSourceMarker(cand)) continue;
+    // 精确子串
+    const idx = plain.indexOf(cand);
+    if (idx >= 0) {
+      const span = expandSpanAround(plain, idx, cand.length);
+      if (span.length >= 2) return span;
+    }
+    // 宽松：忽略空白/~ 变体
+    const normCand = normalizeForLooseMatch(cand);
+    if (normCand.length < 2) continue;
+    const nIdx = normPlain.indexOf(normCand);
+    if (nIdx < 0) continue;
+    // 用正则在原文找近似片段（数字与单位）
+    const looseRe = new RegExp(
+      normCand
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        .replace(/~/g, '[~\\-～—至到]')
+        .replace(/%/g, '[%％]')
+        .replace(/\//g, '\\s*\\/\\s*')
+        .replace(/</g, '[<＜]?\\s*'),
+      'i'
+    );
+    const m = plain.match(looseRe);
+    if (m && m.index != null) {
+      const span = expandSpanAround(plain, m.index, m[0].length);
+      if (span.length >= 2) return span;
+    }
+  }
+  return null;
+}
+
+export interface FactCheckAnnotateResult {
+  content: string;
+  /** 每条 issue 实际划到的原文（可能与 quote 不同） */
+  resolvedQuotes: Array<string | null>;
+}
+
+/**
+ * 本地划线标注：LLM 只报告问题，客户端用关键语句/数字在原文定位并包 ⟪…⟫。
+ * 不调用模型改写正文。
+ */
+export function applyFactCheckUnderlines(
+  content: string,
+  issues: FactCheckIssue[]
+): string {
+  return annotateFactCheckIssues(content, issues).content;
+}
+
+export function annotateFactCheckIssues(
+  content: string,
+  issues: FactCheckIssue[]
+): FactCheckAnnotateResult {
+  if (!content || issues.length === 0) {
+    return { content, resolvedQuotes: issues.map(() => null) };
+  }
+
+  const resolvedQuotes: Array<string | null> = [];
+  const spans: string[] = [];
+  for (const issue of issues) {
+    const span = locateIssueSpan(content, issue);
+    resolvedQuotes.push(span);
+    if (span && span.length >= 2 && !hasSourceMarker(span)) spans.push(span);
+  }
+
+  // 长片段优先，只替换第一处
+  const unique = [...new Set(spans)].sort((a, b) => b.length - a.length);
+  let out = content;
+  for (const span of unique) {
+    if (out.includes(`⟪${span}⟫`)) continue;
+    if (!out.includes(span)) continue;
+    const escaped = span.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(escaped), `⟪${span}⟫`);
+  }
+  return { content: out, resolvedQuotes };
+}
+
+/** 复核问题里未能在正文划到线的条目（需单独可点开） */
+export function unmatchedFactCheckIssues(
+  content: string,
+  issues: FactCheckIssue[]
+): FactCheckIssue[] {
+  if (!issues.length) return [];
+  const { resolvedQuotes } = annotateFactCheckIssues(content.replace(/⟪|⟫/g, ''), issues);
+  return issues.filter((_, i) => !resolvedQuotes[i]);
 }
 
 /** 把 ⟪hit⟫ 拆成可渲染片段 */

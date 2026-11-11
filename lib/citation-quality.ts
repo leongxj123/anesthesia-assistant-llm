@@ -65,6 +65,19 @@ export function isJunkCitation(citation: Citation): boolean {
   const title = cleanCitationTitle(citation.title);
   if (!title) return true;
 
+  // 仍含大量 HTML 残留或控制字符
+  if (/[<>]|style\s*=|margin-left/i.test(citation.title || '')) return true;
+
+  // 秘塔学术外的条目（文库/图/视频）中文标题常很短，放宽长度门槛
+  if (
+    citation.source === 'metaso' &&
+    (citation.metasoScope === 'image' ||
+      citation.metasoScope === 'video' ||
+      citation.metasoScope === 'document')
+  ) {
+    return titleWeight(title) < 6;
+  }
+
   // 过短或占位标题（约 <9 个汉字或 <18 个拉丁字符）
   if (titleWeight(title) < 18) return true;
   if (
@@ -74,9 +87,6 @@ export function isJunkCitation(citation: Citation): boolean {
   ) {
     return true;
   }
-
-  // 仍含大量 HTML 残留或控制字符
-  if (/[<>]|style\s*=|margin-left/i.test(citation.title || '')) return true;
 
   // 文件名式碎片标题
   if (/^[A-Z]\d{1,3}-\d{1,3}\.?$/i.test(title)) return true;
@@ -88,6 +98,36 @@ export function dedupeCitationsByUrl(citations: Citation[]): Citation[] {
   const seen = new Set<string>();
   const out: Citation[] = [];
   for (const c of citations) {
+    const key = normalizeCitationUrl(c.link) || cleanCitationTitle(c.title).toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      ...c,
+      title: cleanCitationTitle(c.title) || c.title,
+    });
+  }
+  return out;
+}
+
+/**
+ * 在已有文献池末尾追加新条目，**不重排、不改写既有 1..n 编号**。
+ * 补检索后若整体重过滤，正文里的 [参考文献 k] 会指错篇并被 grounding 误删。
+ */
+export function appendCitationsPreserveOrder(
+  existing: Citation[],
+  incoming: Citation[],
+  maxTotal = 16
+): Citation[] {
+  const out = existing.map((c) => ({
+    ...c,
+    title: cleanCitationTitle(c.title) || c.title,
+  }));
+  const seen = new Set(
+    out.map((c) => normalizeCitationUrl(c.link) || cleanCitationTitle(c.title).toLowerCase())
+  );
+  for (const c of incoming) {
+    if (out.length >= maxTotal) break;
+    if (isJunkCitation(c)) continue;
     const key = normalizeCitationUrl(c.link) || cleanCitationTitle(c.title).toLowerCase();
     if (!key || seen.has(key)) continue;
     seen.add(key);

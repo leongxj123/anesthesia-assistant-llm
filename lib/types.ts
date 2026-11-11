@@ -43,6 +43,10 @@ export interface ChatMessage {
   /** Vision 原图（仅 user）；多轮时一并回传给 deepseek-flash */
   images?: MessageImage[];
   citations?: Citation[];
+  /**
+   * 秘塔图片/视频等多媒体（不参与正文参考文献编号裁剪；供证据不足预览旁路展示）
+   */
+  mediaCitations?: Citation[];
   reasoning?: string;
   /** 回复前事实/数字复核结果（仅展示用） */
   factCheck?: MessageFactCheckMeta;

@@ -1,16 +1,14 @@
 import type { ChatMessage, ChatMode, Citation } from './types';
 import { pruneCitationsToReferenced } from './citation-utils';
-import { groundCitationMarkers } from './citation-grounding';
 import { markdownToHtml } from './markdown-to-html';
 
-/** 导出/打印前：摘录对不上的编号先摘掉，再让正文引用与附录对齐 */
+/** 导出/打印前：与聊天一致，只按正文实际引用裁剪附录（不再二次 grounding，避免导出比界面少引用） */
 function alignedCitations(
   content: string,
   citations?: Citation[]
 ): { content: string; citations?: Citation[] } {
   if (!citations?.length) return { content, citations };
-  const grounded = groundCitationMarkers(content, citations);
-  const pruned = pruneCitationsToReferenced(grounded, citations);
+  const pruned = pruneCitationsToReferenced(content, citations);
   return {
     content: pruned.content,
     citations: pruned.citations.length > 0 ? pruned.citations : undefined,

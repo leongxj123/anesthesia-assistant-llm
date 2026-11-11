@@ -18,7 +18,7 @@ import PatientForm, {
   type PatientFormData,
 } from '@/components/PatientForm';
 import { ChatMessage as ChatMessageType, ChatMode, Citation, Conversation, LiteratureConfig, MessageImage } from '@/lib/types';
-import { loadSettings, getActiveProvider } from '@/lib/settings';
+import { loadSettings, saveSettings, getActiveProvider } from '@/lib/settings';
 import { buildConsultationSystemPrompt } from '@/lib/skill-content';
 import { buildFreeChatSystemPrompt, VISION_MODEL, isVisionModel } from '@/lib/constants';
 import { parseSSEStream } from '@/lib/stream-parser';
@@ -31,13 +31,15 @@ import {
   shouldSkipLiteratureSearch,
 } from '@/lib/query-intent';
 import {
+  extractCitedRefIndices,
   formatNumberedCitations,
   pruneCitationsToReferenced,
   sanitizeEvidenceMarkers,
 } from '@/lib/citation-utils';
+import { appendCitationsPreserveOrder } from '@/lib/citation-quality';
 import { groundCitationMarkers } from '@/lib/citation-grounding';
 import {
-  applyFactCheckUnderlines,
+  annotateFactCheckIssues,
   buildEvidenceAlignMessages,
   buildFactCheckMessages,
   buildGapExtractMessages,
@@ -763,9 +765,45 @@ export default function Home() {
         setTimeout(() => setWorkflowVisible(false), 1400);
       };
 
+      /** 停止/结束时都要裁附录并旁路保留多媒体，避免半成品池挂在正文上 */
+      const citationPoolRef = { current: [] as Citation[] };
+      const finalizeAssistantAppendix = () => {
+        if (!stillOnThisConv() || !assistantMsgRef.current) return;
+        const cur = assistantMsgRef.current;
+        if (!cur.content?.trim() || cur.content.includes('（已停止生成）')) return;
+        const pool =
+          citationPoolRef.current.length > 0
+            ? citationPoolRef.current
+            : cur.citations || [];
+        if (pool.length === 0) return;
+        const cleaned = sanitizeEvidenceMarkers(cur.content || '', pool.length);
+        const pruned = pruneCitationsToReferenced(cleaned, pool);
+        const keptLinks = new Set(
+          (pruned.citations || []).map((c) => (c.link || '').toLowerCase())
+        );
+        const mediaCitations = pool.filter(
+          (c) =>
+            (c.metasoScope === 'image' || c.metasoScope === 'video') &&
+            c.link &&
+            !keptLinks.has(c.link.toLowerCase())
+        );
+        patchAssistant({
+          ...cur,
+          content: pruned.content,
+          ...(pruned.citations.length > 0
+            ? { citations: pruned.citations }
+            : { citations: undefined }),
+          ...(mediaCitations.length > 0
+            ? { mediaCitations }
+            : { mediaCitations: undefined }),
+        });
+      };
+
       const markStopped = () => {
         if (stillOnThisConv() && assistantMsgRef.current && !assistantMsgRef.current.content.trim()) {
           patchAssistant({ ...assistantMsgRef.current, content: '（已停止生成）' });
+        } else {
+          finalizeAssistantAppendix();
         }
         endStream();
         setWorkflowVisible(false);
@@ -774,6 +812,10 @@ export default function Home() {
       try {
         let finalUserContent = userContent;
         let literatureCitations: Citation[] = [];
+        const setLitPool = (pool: Citation[]) => {
+          literatureCitations = pool;
+          citationPoolRef.current = pool;
+        };
 
         // 联网检索：总开关 + 源；总结/改写类追问自动跳过，避免检索跑偏
         const activeSources = litConfig.sources.length
@@ -844,11 +886,13 @@ export default function Home() {
 
             // 追问时并入上文病例文本做相关度过滤，避免短句打分失真
             const filterQuery = buildLiteratureFilterQuery(baseHistory, userContent);
-            literatureCitations = filterRelevantCitations(
-              agentResult.citations,
-              filterQuery,
-              10,
-              litConfig.sourceWeights
+            setLitPool(
+              filterRelevantCitations(
+                agentResult.citations,
+                filterQuery,
+                10,
+                litConfig.sourceWeights
+              )
             );
 
             steps = setWorkflowStep(steps, 'filtering', 'done', `保留 ${literatureCitations.length}`);
@@ -1134,13 +1178,17 @@ export default function Home() {
                   return;
                 }
 
-                const mergedPool = [...literatureCitations, ...gapAgent.citations];
+                // 只追加新文献，禁止整体重过滤/重排——否则正文已写的 [参考文献 k] 会指错篇并被后续 grounding 误删
                 const filterQuery = buildLiteratureFilterQuery(baseHistory, userContent);
-                literatureCitations = filterRelevantCitations(
-                  mergedPool,
+                const newCandidates = filterRelevantCitations(
+                  gapAgent.citations,
                   filterQuery,
-                  12,
+                  8,
                   litConfig.sourceWeights
+                );
+                const beforeLen = literatureCitations.length;
+                setLitPool(
+                  appendCitationsPreserveOrder(literatureCitations, newCandidates, 16)
                 );
                 didGapSearch = true;
                 setWorkflowSteps((prev) =>
@@ -1148,7 +1196,7 @@ export default function Home() {
                     prev,
                     'gapsearch',
                     'done',
-                    `+${gapAgent.citations.length} 候选 / 保留 ${literatureCitations.length}`
+                    `+${literatureCitations.length - beforeLen} 新文献 / 池 ${literatureCitations.length}`
                   )
                 );
               } else {
@@ -1200,8 +1248,22 @@ export default function Home() {
             if (alignRes.ok) {
               const alignData = (await alignRes.json()) as { content?: string };
               const aligned = parseEvidenceAlignResponse(alignData.content || '', draft);
-              let cleaned = sanitizeEvidenceMarkers(aligned, literatureCitations.length);
-              cleaned = groundCitationMarkers(cleaned, literatureCitations);
+              const beforeRefs = extractCitedRefIndices(draft).length;
+              const afterRefs = extractCitedRefIndices(aligned).length;
+              // 对齐稿若丢掉过多既有引用则回退；允许引用数略降（补检后重挂编号）
+              const keepAligned =
+                aligned !== draft &&
+                (beforeRefs === 0 ||
+                  afterRefs >= beforeRefs ||
+                  afterRefs >= Math.max(1, beforeRefs - 2) ||
+                  afterRefs >= Math.ceil(beforeRefs * 0.6));
+              let cleaned = sanitizeEvidenceMarkers(
+                keepAligned ? aligned : draft,
+                literatureCitations.length
+              );
+              if (keepAligned) {
+                cleaned = groundCitationMarkers(cleaned, literatureCitations);
+              }
               draft = cleaned;
               patchAssistant({
                 ...assistantMsgRef.current,
@@ -1209,7 +1271,12 @@ export default function Home() {
                 ...(literatureCitations.length > 0 ? { citations: literatureCitations } : {}),
               });
               setWorkflowSteps((prev) =>
-                setWorkflowStep(prev, 'generating', 'done', '依据已写入正文')
+                setWorkflowStep(
+                  prev,
+                  'generating',
+                  'done',
+                  keepAligned ? '依据已写入正文' : '保留原稿引用'
+                )
               );
             } else {
               console.warn('[EvidenceAlign]', alignRes.status);
@@ -1259,17 +1326,20 @@ export default function Home() {
 
             if (fcRes.ok) {
               const fcData = (await fcRes.json()) as { content?: string; error?: string };
-              // 复核只标注问题，不改写正文（依据已在生成/对齐阶段写入）
+              // LLM 只报问题；客户端用关键数字/短语在原文定位划线（不改正文）
               const parsed = parseFactCheckResponse(fcData.content || '', draft);
-              let cleaned = sanitizeEvidenceMarkers(draft, literatureCitations.length);
-              cleaned = groundCitationMarkers(cleaned, literatureCitations);
-              const annotated = applyFactCheckUnderlines(cleaned, parsed.issues);
+              const cleaned = sanitizeEvidenceMarkers(draft, literatureCitations.length);
+              const annotated = annotateFactCheckIssues(cleaned, parsed.issues);
+              const issues = parsed.issues.map((issue, i) => ({
+                ...issue,
+                quote: annotated.resolvedQuotes[i] || issue.quote,
+              }));
               patchAssistant({
                 ...assistantMsgRef.current,
-                content: annotated,
+                content: annotated.content,
                 factCheck: {
                   status: parsed.status,
-                  issues: parsed.issues,
+                  issues,
                 },
                 ...(literatureCitations.length > 0 ? { citations: literatureCitations } : {}),
               });
@@ -1302,25 +1372,7 @@ export default function Home() {
           setWorkflowSteps((prev) => setWorkflowStep(prev, 'factcheck', 'skipped'));
         }
 
-        // 附录只保留正文实际引用的文献，并重编号为连续 1..k（避免检索池 12 篇、正文只用 3 篇却全附录）
-        if (stillOnThisConv() && assistantMsgRef.current) {
-          const cur = assistantMsgRef.current;
-          const pool =
-            literatureCitations.length > 0 ? literatureCitations : cur.citations || [];
-          if (pool.length > 0) {
-            let cleaned = sanitizeEvidenceMarkers(cur.content || '', pool.length);
-            cleaned = groundCitationMarkers(cleaned, pool);
-            const pruned = pruneCitationsToReferenced(cleaned, pool);
-            patchAssistant({
-              ...cur,
-              content: pruned.content,
-              ...(pruned.citations.length > 0
-                ? { citations: pruned.citations }
-                : { citations: undefined }),
-            });
-          }
-        }
-
+        finalizeAssistantAppendix();
         endStream();
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') {
@@ -1517,7 +1569,18 @@ export default function Home() {
             <div className="flex shrink-0 items-center gap-1 sm:gap-2">
               <LiteratureSelector
                 config={litConfig}
-                onChange={(cfg) => setLitConfig(cfg)}
+                onChange={(cfg) => {
+                  setLitConfig(cfg);
+                  try {
+                    const s = loadSettings();
+                    saveSettings({
+                      ...s,
+                      metasoScopes: normalizeMetasoScopes(cfg.metasoScopes),
+                    });
+                  } catch {
+                    /* ignore */
+                  }
+                }}
               />
               <button
                 type="button"

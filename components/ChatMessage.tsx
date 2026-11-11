@@ -17,7 +17,7 @@ import {
   stripFactCheckMarks,
   type FactCheckMarkClickHandler,
 } from '@/lib/fact-check-display';
-import type { FactCheckIssue } from '@/lib/reply-fact-check';
+import { unmatchedFactCheckIssues, type FactCheckIssue } from '@/lib/reply-fact-check';
 import type { Components } from 'react-markdown';
 import SourcePreviewModal, { type SourcePreviewState } from '@/components/SourcePreviewModal';
 
@@ -26,13 +26,14 @@ function buildMarkdownComponents(
   onFactCheckClick?: FactCheckMarkClickHandler,
   factCheckIssues?: FactCheckIssue[]
 ): Components {
+  // 先徽章、再划线：避免 ⟪…[参考文献]…⟫ 形成嵌套 button
   const decorate = (children: React.ReactNode) =>
-    decorateSourceMarkerNodes(
-      decorateFactCheckMarkNodes(children, {
+    decorateFactCheckMarkNodes(
+      decorateSourceMarkerNodes(children, { onClick: onSourceClick }),
+      {
         onClick: onFactCheckClick,
         issues: factCheckIssues,
-      }),
-      { onClick: onSourceClick }
+      }
     );
   return {
     p: ({ children, ...props }) => <p {...props}>{decorate(children)}</p>,
@@ -220,10 +221,24 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
     };
   }, [isUser, isStreaming, message.content, message.citations]);
 
-  const mediaCitations = useMemo(
-    () => pickMediaCitations(message.citations) as Citation[],
-    [message.citations]
-  );
+  const mediaCitations = useMemo(() => {
+    const fromMsg = message.mediaCitations || [];
+    const fromCites = pickMediaCitations(message.citations) as Citation[];
+    const seen = new Set<string>();
+    const out: Citation[] = [];
+    for (const c of [...fromMsg, ...fromCites]) {
+      const key = (c.link || '').toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(c);
+    }
+    return out;
+  }, [message.citations, message.mediaCitations]);
+
+  const orphanIssues = useMemo(() => {
+    if (!message.factCheck?.issues?.length) return [] as FactCheckIssue[];
+    return unmatchedFactCheckIssues(message.content || '', message.factCheck.issues);
+  }, [message.content, message.factCheck]);
 
   const onSourceClick = useCallback<SourceMarkerClickHandler>(
     (info) => {
@@ -346,19 +361,43 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
           <span className="inline-block h-4 w-1 animate-pulse bg-slate-400 align-middle dark:bg-slate-500" />
         )}
 
-        {/* 复核结果嵌在正文划线 /「证据不足」徽章里点开，不再单独堆汇总框 */}
+        {/* 复核：优先点正文划线 / 徽章；未能划上线的问题保留可点条目 */}
         {!isUser && !isStreaming && message.factCheck && (
-          <p
+          <div
             className={`mt-2 text-[11px] ${
               message.factCheck.status === 'revised'
                 ? 'text-amber-700 dark:text-amber-300'
                 : 'text-emerald-700 dark:text-emerald-300'
             }`}
           >
-            {message.factCheck.status === 'revised'
-              ? '已复核 · 点击正文琥珀色划线或「证据不足」徽章查看说明（未改写原文）'
-              : '已复核 · 数字与引用未见明显无据项'}
-          </p>
+            {message.factCheck.status === 'revised' ? (
+              <>
+                <p>已复核 · 正文划线由本地关键句/数字定位（未改写原文）；点击划线或「证据不足」查看说明</p>
+                {orphanIssues.length > 0 && (
+                  <ul className="mt-1.5 space-y-1">
+                    {orphanIssues.slice(0, 6).map((issue, i) => (
+                      <li key={i}>
+                        <button
+                          type="button"
+                          className="w-full rounded-md border border-amber-200/80 bg-amber-50/80 px-2 py-1.5 text-left text-[11px] text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100 dark:hover:bg-amber-950/70"
+                          onClick={() =>
+                            onFactCheckClick(issue.quote || issue.what, issue)
+                          }
+                        >
+                          <span className="font-medium">{issue.what}</span>
+                          {issue.action && (
+                            <span className="mt-0.5 block opacity-80">建议：{issue.action}</span>
+                          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            ) : (
+              <p>已复核 · 数字与引用未见明显无据项</p>
+            )}
+          </div>
         )}
 
         {/* Citations — 仅正文实际引用 */}
