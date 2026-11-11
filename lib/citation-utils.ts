@@ -92,6 +92,58 @@ export function sanitizeEvidenceMarkers(content: string, maxCitationIndex: numbe
   return sanitizeSourceMarkers(withCites, maxCitationIndex > 0);
 }
 
+/** 正文中实际出现的 [参考文献 n] 编号（1-based，已去重排序） */
+export function extractCitedRefIndices(content: string): number[] {
+  if (!content) return [];
+  const found = new Set<number>();
+  const re = /\[参考文献\s*([^\]]*)\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null) {
+    for (const part of String(m[1]).split(/[,，、\s]+/)) {
+      const n = parseInt(part.trim(), 10);
+      if (Number.isFinite(n) && n >= 1) found.add(n);
+    }
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+/**
+ * 附录只保留正文真正引用的文献，并重编号为连续 1..k（与正文标记同步）。
+ * 检索池可以很大，但未引用的条目不应出现在导出/消息附录里。
+ */
+export function pruneCitationsToReferenced(
+  content: string,
+  citations: Citation[]
+): { content: string; citations: Citation[] } {
+  if (!citations.length) {
+    return { content: sanitizeCitationMarkers(content, 0), citations: [] };
+  }
+
+  const used = extractCitedRefIndices(content).filter((n) => n <= citations.length);
+  if (used.length === 0) {
+    return { content: sanitizeCitationMarkers(content, 0), citations: [] };
+  }
+  if (used.length === citations.length) {
+    return { content, citations };
+  }
+
+  const oldToNew = new Map<number, number>();
+  used.forEach((old, i) => oldToNew.set(old, i + 1));
+  const pruned = used.map((old) => citations[old - 1]);
+
+  const remapped = content.replace(/\[参考文献\s*([^\]]*)\]/g, (_full, inner: string) => {
+    const nums = String(inner)
+      .split(/[,，、\s]+/)
+      .map((s) => parseInt(s.trim(), 10))
+      .filter((n) => Number.isFinite(n) && oldToNew.has(n));
+    const next = [...new Set(nums.map((n) => oldToNew.get(n)!))].sort((a, b) => a - b);
+    if (next.length === 0) return '';
+    return `[参考文献 ${next.join(',')}]`;
+  });
+
+  return { content: remapped, citations: pruned };
+}
+
 function simplifyLatexFragment(inner: string): string {
   return inner
     .replace(/\\mathrm\{([^}]*)\}/g, '$1')

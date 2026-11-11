@@ -7,6 +7,8 @@ import {
   formatNumberedCitations,
   formatCitationSnippetForDisplay,
   displayCitationTitle,
+  extractCitedRefIndices,
+  pruneCitationsToReferenced,
 } from './citation-utils';
 
 describe('sanitizeCitationMarkers', () => {
@@ -100,5 +102,37 @@ describe('displayCitationTitle', () => {
       source: 'deepseek',
     });
     assert.equal(title, '协和医学杂志');
+  });
+});
+
+describe('pruneCitationsToReferenced', () => {
+  const pool = [1, 2, 3, 4, 5].map((n) => ({
+    title: `Paper ${n}`,
+    link: `https://ex.com/${n}`,
+    source: 'pubmed' as const,
+  }));
+
+  it('extracts cited indices', () => {
+    assert.deepEqual(extractCitedRefIndices('见[参考文献 3]与[参考文献 1,5]'), [1, 3, 5]);
+  });
+
+  it('keeps only used cites and remaps markers', () => {
+    const { content, citations } = pruneCitationsToReferenced(
+      '风险[参考文献 3]；扩容[参考文献 5]；另见[参考文献 3]',
+      pool
+    );
+    assert.equal(citations.length, 2);
+    assert.equal(citations[0].title, 'Paper 3');
+    assert.equal(citations[1].title, 'Paper 5');
+    assert.equal(content.includes('[参考文献 1]'), true);
+    assert.equal(content.includes('[参考文献 2]'), true);
+    assert.equal(content.includes('[参考文献 3]'), false);
+    assert.equal(content.includes('[参考文献 5]'), false);
+  });
+
+  it('drops unused appendix when body cites nothing', () => {
+    const { content, citations } = pruneCitationsToReferenced('仅 Skill [来源: Skill/内置知识]', pool);
+    assert.equal(citations.length, 0);
+    assert.equal(content.includes('参考文献'), false);
   });
 });

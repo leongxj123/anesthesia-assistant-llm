@@ -17,7 +17,7 @@ describe('buildConversationMarkdown', () => {
         {
           id: '2',
           role: 'assistant',
-          content: '建议推迟择期手术',
+          content: '建议推迟择期手术[参考文献 1]',
           timestamp: 2,
           citations: [
             {
@@ -34,6 +34,33 @@ describe('buildConversationMarkdown', () => {
     assert.equal(md.includes('拟行腔镜胆囊切除'), true);
     assert.equal(md.includes('建议推迟择期手术'), true);
     assert.equal(md.includes('ACC/AHA guideline'), true);
+  });
+
+  it('drops unused citations from appendix and remaps body refs', () => {
+    const md = buildConversationMarkdown({
+      title: '嗜铬',
+      mode: 'consultation',
+      messages: [
+        {
+          id: '2',
+          role: 'assistant',
+          content: '充分准备[参考文献 3]；扩容[参考文献 12]',
+          timestamp: 2,
+          citations: Array.from({ length: 12 }, (_, i) => ({
+            title: `Paper-${i + 1}-title`,
+            link: `https://ex.com/${i + 1}`,
+            source: 'pubmed' as const,
+          })),
+        },
+      ],
+    });
+    assert.equal(md.includes('[参考文献 1]'), true);
+    assert.equal(md.includes('[参考文献 2]'), true);
+    assert.equal(md.includes('[参考文献 12]'), false);
+    assert.equal(md.includes('Paper-3-title'), true);
+    assert.equal(md.includes('Paper-12-title'), true);
+    assert.equal(md.includes('Paper-1-title'), false);
+    assert.equal(md.includes('Paper-2-title'), false);
   });
 });
 
@@ -73,7 +100,7 @@ describe('buildConversationPrintHtml', () => {
 describe('buildMessagePrintHtml', () => {
   it('renders bold and citations', () => {
     const html = buildMessagePrintHtml({
-      content: '**重要**：停药 **≥5天**',
+      content: '**重要**：停药 **≥5天**[参考文献 1]',
       citations: [{ title: 'Guide', link: 'https://ex.com', source: 'pubmed' }],
     });
     assert.equal(html.includes('<strong>'), true);

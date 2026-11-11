@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChatMessage as ChatMessageType, ChatMode, Citation } from '@/lib/types';
 import { normalizeMarkdownEmphasis } from '@/lib/markdown-normalize';
+import { pruneCitationsToReferenced } from '@/lib/citation-utils';
 import { openMessagePrintView } from '@/lib/export-conversation';
 import {
   decorateSourceMarkerNodes,
@@ -145,16 +146,14 @@ function CitationItem({ citation, index }: { citation: Citation; index: number }
 function CitationsSection({ citations }: { citations: Citation[] }) {
   const [open, setOpen] = useState(false);
 
-  const pubmedCitations = citations.filter((c) => c.source === 'pubmed');
-  const metasoCitations = citations.filter((c) => c.source === 'metaso');
-  const deepseekCitations = citations.filter((c) => c.source === 'deepseek');
-  const otherCitations = citations.filter((c) => !c.source);
-
   const totalCount = citations.length;
+  const deepseekN = citations.filter((c) => c.source === 'deepseek').length;
+  const pubmedN = citations.filter((c) => c.source === 'pubmed').length;
+  const metasoN = citations.filter((c) => c.source === 'metaso').length;
   const parts: string[] = [];
-  if (deepseekCitations.length) parts.push(`联网:${deepseekCitations.length}`);
-  if (pubmedCitations.length) parts.push(`PubMed:${pubmedCitations.length}`);
-  if (metasoCitations.length) parts.push(`秘塔:${metasoCitations.length}`);
+  if (deepseekN) parts.push(`联网:${deepseekN}`);
+  if (pubmedN) parts.push(`PubMed:${pubmedN}`);
+  if (metasoN) parts.push(`秘塔:${metasoN}`);
 
   return (
     <div className="mt-2 border-t border-slate-200 pt-2 dark:border-slate-700">
@@ -171,59 +170,11 @@ function CitationsSection({ citations }: { citations: Citation[] }) {
         )}
       </button>
       {open && (
-        <div className="mt-2 space-y-3">
-          {deepseekCitations.length > 0 && (
-            <div>
-              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-500 dark:text-emerald-400">
-                DeepSeek 联网 ({deepseekCitations.length})
-              </p>
-              <ul className="space-y-2">
-                {deepseekCitations.map((c, idx) => (
-                  <CitationItem key={`ds-${idx}`} citation={c} index={idx} />
-                ))}
-              </ul>
-            </div>
-          )}
-          {pubmedCitations.length > 0 && (
-            <div>
-              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-blue-500 dark:text-blue-400">
-                PubMed ({pubmedCitations.length})
-              </p>
-              <ul className="space-y-2">
-                {pubmedCitations.map((c, idx) => (
-                  <CitationItem key={`pubmed-${idx}`} citation={c} index={deepseekCitations.length + idx} />
-                ))}
-              </ul>
-            </div>
-          )}
-          {metasoCitations.length > 0 && (
-            <div>
-              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-purple-500 dark:text-purple-400">
-                秘塔学术 ({metasoCitations.length})
-              </p>
-              <ul className="space-y-2">
-                {metasoCitations.map((c, idx) => (
-                  <CitationItem
-                    key={`metaso-${idx}`}
-                    citation={c}
-                    index={deepseekCitations.length + pubmedCitations.length + idx}
-                  />
-                ))}
-              </ul>
-            </div>
-          )}
-          {otherCitations.length > 0 && (
-            <ul className="space-y-2">
-              {otherCitations.map((c, idx) => (
-                <CitationItem
-                  key={`other-${idx}`}
-                  citation={c}
-                  index={deepseekCitations.length + pubmedCitations.length + metasoCitations.length + idx}
-                />
-              ))}
-            </ul>
-          )}
-        </div>
+        <ul className="mt-2 space-y-2">
+          {citations.map((c, idx) => (
+            <CitationItem key={`${c.link || c.title}-${idx}`} citation={c} index={idx} />
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -234,11 +185,23 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
   const [sourcePreview, setSourcePreview] = useState<SourcePreviewState | null>(null);
   const isUser = message.role === 'user';
 
+  const aligned = useMemo(() => {
+    // 流式生成中保留完整检索池编号；结束后再按正文实际引用裁剪附录
+    if (isUser || isStreaming || !message.citations?.length) {
+      return { content: message.content, citations: message.citations };
+    }
+    const pruned = pruneCitationsToReferenced(message.content, message.citations);
+    return {
+      content: pruned.content,
+      citations: pruned.citations.length > 0 ? pruned.citations : undefined,
+    };
+  }, [isUser, isStreaming, message.content, message.citations]);
+
   const onSourceClick = useCallback<SourceMarkerClickHandler>(
     (info) => {
-      setSourcePreview({ info, citations: message.citations || [] });
+      setSourcePreview({ info, citations: aligned.citations || [] });
     },
-    [message.citations]
+    [aligned.citations]
   );
 
   const markdownComponents = useMemo(
@@ -302,13 +265,13 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
             components={markdownComponents}
           >
             {normalizeMarkdownEmphasis(
-              message.content +
+              aligned.content +
                 (!isUser &&
                 !isStreaming &&
                 mode === 'consultation' &&
-                message.content &&
-                !message.content.includes('**错误**') &&
-                !message.content.includes('免责声明')
+                aligned.content &&
+                !aligned.content.includes('**错误**') &&
+                !aligned.content.includes('免责声明')
                   ? CONSULTATION_DISCLAIMER
                   : '')
             )}
@@ -349,16 +312,16 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
           </div>
         )}
 
-        {/* Citations */}
-        {!isUser && message.citations && message.citations.length > 0 && (
-          <CitationsSection citations={message.citations} />
+        {/* Citations — 仅正文实际引用 */}
+        {!isUser && aligned.citations && aligned.citations.length > 0 && (
+          <CitationsSection citations={aligned.citations} />
         )}
 
         {/* Action buttons */}
-        {!isUser && !isStreaming && message.content && (
+        {!isUser && !isStreaming && aligned.content && (
           <div className="mt-1.5 flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
-            <CopyButton text={message.content} />
-            <ExportPDFButton content={message.content} citations={message.citations} />
+            <CopyButton text={aligned.content} />
+            <ExportPDFButton content={aligned.content} citations={aligned.citations} />
             {onRegenerate && (
               <button
                 type="button"

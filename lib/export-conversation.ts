@@ -1,5 +1,19 @@
 import type { ChatMessage, ChatMode, Citation } from './types';
+import { pruneCitationsToReferenced } from './citation-utils';
 import { markdownToHtml } from './markdown-to-html';
+
+/** 导出/打印前：正文引用与附录对齐（兼容旧消息里挂了整池未引用文献） */
+function alignedCitations(
+  content: string,
+  citations?: Citation[]
+): { content: string; citations?: Citation[] } {
+  if (!citations?.length) return { content, citations };
+  const pruned = pruneCitationsToReferenced(content, citations);
+  return {
+    content: pruned.content,
+    citations: pruned.citations.length > 0 ? pruned.citations : undefined,
+  };
+}
 
 function formatTime(ts: number): string {
   try {
@@ -89,15 +103,19 @@ export function buildConversationMarkdown(options: {
         m.role === 'assistant' && m.reasoning?.trim()
           ? `\n\n<details><summary>思考过程</summary>\n\n${m.reasoning.trim()}\n\n</details>`
           : '';
+      const aligned =
+        m.role === 'assistant'
+          ? alignedCitations(m.content.trim() || '（空）', m.citations)
+          : { content: m.content.trim() || '（空）', citations: undefined };
       return [
         `## ${idx + 1}. ${who}`,
         '',
         `*${formatTime(m.timestamp)}*`,
         '',
-        m.content.trim() || '（空）',
+        aligned.content,
         imgNote,
         reasoning,
-        formatCitationsMarkdown(m.citations),
+        formatCitationsMarkdown(aligned.citations),
         '',
         '---',
         '',
@@ -252,7 +270,11 @@ export function buildConversationPrintHtml(options: {
     .map((m, idx) => {
       const who = m.role === 'user' ? '用户' : '助手';
       const roleClass = m.role === 'user' ? 'user' : 'assistant';
-      const bodyHtml = markdownToHtml(m.content.trim() || '（空）');
+      const aligned =
+        m.role === 'assistant'
+          ? alignedCitations(m.content.trim() || '（空）', m.citations)
+          : { content: m.content.trim() || '（空）', citations: undefined };
+      const bodyHtml = markdownToHtml(aligned.content);
       const imgNote =
         m.images && m.images.length > 0
           ? `<p class="note">（本条含 ${m.images.length} 张图片附件；导出为文字记录，不含原图。）</p>`
@@ -269,7 +291,7 @@ export function buildConversationPrintHtml(options: {
   <div class="turn-body">${bodyHtml}</div>
   ${imgNote}
   ${reasoning}
-  ${citationsToHtml(m.citations)}
+  ${citationsToHtml(aligned.citations)}
 </section>`;
     })
     .join('\n');
@@ -331,7 +353,8 @@ export function buildMessagePrintHtml(options: {
   title?: string;
 }): string {
   const title = escapeHtml(options.title || '麻醉科会诊意见');
-  const body = markdownToHtml(options.content || '');
+  const aligned = alignedCitations(options.content || '', options.citations);
+  const body = markdownToHtml(aligned.content);
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -341,7 +364,7 @@ export function buildMessagePrintHtml(options: {
 </head>
 <body>
 <header class="doc-header"><h1>${title}</h1></header>
-<main><div class="turn-body">${body}</div>${citationsToHtml(options.citations)}</main>
+<main><div class="turn-body">${body}</div>${citationsToHtml(aligned.citations)}</main>
 <footer class="doc-footer">由麻醉科会诊助手生成 · ${escapeHtml(new Date().toLocaleDateString('zh-CN'))}</footer>
 </body>
 </html>`;

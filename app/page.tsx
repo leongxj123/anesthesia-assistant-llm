@@ -31,7 +31,11 @@ import {
   buildSkipLitFollowUpNote,
   shouldSkipLiteratureSearch,
 } from '@/lib/query-intent';
-import { formatNumberedCitations, sanitizeEvidenceMarkers } from '@/lib/citation-utils';
+import {
+  formatNumberedCitations,
+  pruneCitationsToReferenced,
+  sanitizeEvidenceMarkers,
+} from '@/lib/citation-utils';
 import {
   buildFactCheckMessages,
   buildGapExtractMessages,
@@ -982,6 +986,7 @@ export default function Home() {
               if (!stillOnThisConv() || !assistantMsgRef.current) return;
               const raw = assistantMsgRef.current.content || '';
               const cleaned = sanitizeEvidenceMarkers(raw, literatureCitations.length);
+              // 先保留完整检索池编号，供后续补检索/事实复核对照；附录裁剪放到流程末尾
               patchAssistant({
                 ...assistantMsgRef.current,
                 content: cleaned,
@@ -1216,6 +1221,24 @@ export default function Home() {
           }
         } else if (factCheckOn) {
           setWorkflowSteps((prev) => setWorkflowStep(prev, 'factcheck', 'skipped'));
+        }
+
+        // 附录只保留正文实际引用的文献，并重编号为连续 1..k（避免检索池 12 篇、正文只用 3 篇却全附录）
+        if (stillOnThisConv() && assistantMsgRef.current) {
+          const cur = assistantMsgRef.current;
+          const pool =
+            literatureCitations.length > 0 ? literatureCitations : cur.citations || [];
+          if (pool.length > 0) {
+            const cleaned = sanitizeEvidenceMarkers(cur.content || '', pool.length);
+            const pruned = pruneCitationsToReferenced(cleaned, pool);
+            patchAssistant({
+              ...cur,
+              content: pruned.content,
+              ...(pruned.citations.length > 0
+                ? { citations: pruned.citations }
+                : { citations: undefined }),
+            });
+          }
         }
 
         endStream();
