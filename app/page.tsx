@@ -935,9 +935,9 @@ export default function Home() {
                   `[参考文献/联网结果]（仅允许引用编号 1–${n}。
 **硬规则**：
 1. **用了就必须标**：正文写进了某条编号文献（含标题/摘录）里的事实、结论、剂量、时窗、流程——即使是概括改写——该句或「依据」必须标 [参考文献 k]。用了几篇标几篇，不设上限。
-2. **禁止逃逸句式**：严禁「检索小结/秘塔有述但编号摘录无对应，故标证据不足/Skill」这类写法。若采用检索结论，必须挂能支撑该主题的 [参考文献 k]；若列表里没有任何一条主题相关，则删掉该具体数字/结论，改写 Skill 常规路径或证据不足——**不得**把检索得来的确定说法不挂编号写进正文。
-3. 标题与「可核对摘录」均可作为挂靠依据；病例自带化验值不必出现在摘录中。
-4. 纯会诊路径知识（未采用本轮检索条文）才标 Skill。
+2. **编号尽量连续**：优先使用列表靠前条目，按 [参考文献 1]、[2]、[3]… 递增引用；不要无故跳号写成 1、6、11。系统结束时会再整理，但写作时请保持连续。
+3. **禁止逃逸句式**：严禁「检索小结/秘塔有述但编号摘录无对应，故标证据不足/Skill」却仍采用其结论。列表无相关条目时删除该具体说法或改写 Skill。
+4. 标题与摘录均可作为挂靠依据；病例自带化验值不必出现在摘录中。纯路径知识才标 Skill。
 ）\n${formatNumberedCitations(literatureCitations)}`
                 );
                 if (agentResult.metasoContent?.trim()) {
@@ -1285,21 +1285,28 @@ export default function Home() {
               // LLM 只报问题；客户端用关键数字/短语在冻结草稿上划线（禁止再次 sanitize/改写）
               const parsed = parseFactCheckResponse(fcData.content || '', draft);
               const annotated = annotateFactCheckIssues(draft, parsed.issues);
-              const content = isDraftProsePreserved(draft, annotated.content)
+              const marked = isDraftProsePreserved(draft, annotated.content)
                 ? annotated.content
                 : draft;
+              // 复核后再次收成连续 1..k（防止补检索扩池后又出现 [1][2][6][11] 空洞编号）
+              const pruned = pruneCitationsToReferenced(marked, literatureCitations);
+              if (pruned.citations.length > 0) {
+                setLitPool(enrichCitationSnippets(pruned.citations));
+              }
               const issues = parsed.issues.map((issue, i) => ({
                 ...issue,
                 quote: annotated.resolvedQuotes[i] || issue.quote,
               }));
               patchAssistant({
                 ...assistantMsgRef.current,
-                content,
+                content: pruned.content,
                 factCheck: {
                   status: parsed.status,
                   issues,
                 },
-                ...(literatureCitations.length > 0 ? { citations: literatureCitations } : {}),
+                ...(pruned.citations.length > 0
+                  ? { citations: pruned.citations }
+                  : { citations: undefined }),
               });
               setWorkflowSteps((prev) =>
                 setWorkflowStep(
