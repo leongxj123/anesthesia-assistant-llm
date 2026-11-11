@@ -13,14 +13,27 @@ import {
 } from '@/lib/source-markers';
 import {
   decorateFactCheckMarkNodes,
+  pickMediaCitations,
   stripFactCheckMarks,
+  type FactCheckMarkClickHandler,
 } from '@/lib/fact-check-display';
+import type { FactCheckIssue } from '@/lib/reply-fact-check';
 import type { Components } from 'react-markdown';
 import SourcePreviewModal, { type SourcePreviewState } from '@/components/SourcePreviewModal';
 
-function buildMarkdownComponents(onSourceClick?: SourceMarkerClickHandler): Components {
+function buildMarkdownComponents(
+  onSourceClick?: SourceMarkerClickHandler,
+  onFactCheckClick?: FactCheckMarkClickHandler,
+  factCheckIssues?: FactCheckIssue[]
+): Components {
   const decorate = (children: React.ReactNode) =>
-    decorateSourceMarkerNodes(decorateFactCheckMarkNodes(children), { onClick: onSourceClick });
+    decorateSourceMarkerNodes(
+      decorateFactCheckMarkNodes(children, {
+        onClick: onFactCheckClick,
+        issues: factCheckIssues,
+      }),
+      { onClick: onSourceClick }
+    );
   return {
     p: ({ children, ...props }) => <p {...props}>{decorate(children)}</p>,
     li: ({ children, ...props }) => <li {...props}>{decorate(children)}</li>,
@@ -207,16 +220,56 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
     };
   }, [isUser, isStreaming, message.content, message.citations]);
 
+  const mediaCitations = useMemo(
+    () => pickMediaCitations(message.citations) as Citation[],
+    [message.citations]
+  );
+
   const onSourceClick = useCallback<SourceMarkerClickHandler>(
     (info) => {
-      setSourcePreview({ info, citations: aligned.citations || [] });
+      setSourcePreview({
+        info,
+        citations: aligned.citations || [],
+        mediaCitations:
+          info.kind === 'expert' || info.kind === 'guide' || info.kind === 'other'
+            ? mediaCitations
+            : undefined,
+      });
     },
-    [aligned.citations]
+    [aligned.citations, mediaCitations]
+  );
+
+  const onFactCheckClick = useCallback<FactCheckMarkClickHandler>(
+    (quote, issue) => {
+      setSourcePreview({
+        info: {
+          kind: 'expert',
+          full: quote,
+          label: '待核对',
+          refIndices: [],
+          sourceText: '复核划线',
+          contextHint: quote,
+        },
+        citations: aligned.citations || [],
+        factCheckIssue: issue || {
+          quote,
+          what: '该片段经复核标记为待核对',
+          action: '请人工核对文献摘录或改为「证据不足/未核实」',
+        },
+        mediaCitations,
+      });
+    },
+    [aligned.citations, mediaCitations]
   );
 
   const markdownComponents = useMemo(
-    () => buildMarkdownComponents(isUser ? undefined : onSourceClick),
-    [isUser, onSourceClick]
+    () =>
+      buildMarkdownComponents(
+        isUser ? undefined : onSourceClick,
+        isUser ? undefined : onFactCheckClick,
+        isUser ? undefined : message.factCheck?.issues
+      ),
+    [isUser, onSourceClick, onFactCheckClick, message.factCheck?.issues]
   );
 
   return (
@@ -293,48 +346,19 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
           <span className="inline-block h-4 w-1 animate-pulse bg-slate-400 align-middle dark:bg-slate-500" />
         )}
 
-        {/* 事实复核：正文已划线，此处只列问题与建议改法（不自动改写） */}
+        {/* 复核结果嵌在正文划线 /「证据不足」徽章里点开，不再单独堆汇总框 */}
         {!isUser && !isStreaming && message.factCheck && (
-          <div
-            className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
+          <p
+            className={`mt-2 text-[11px] ${
               message.factCheck.status === 'revised'
-                ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                ? 'text-amber-700 dark:text-amber-300'
+                : 'text-emerald-700 dark:text-emerald-300'
             }`}
           >
-            {message.factCheck.status === 'revised' ? (
-              <>
-                <span className="font-medium">
-                  已复核：正文划线处待核对（未改写原文）
-                </span>
-                {message.factCheck.issues.length > 0 && (
-                  <ul className="mt-1.5 list-none space-y-2 pl-0">
-                    {message.factCheck.issues.slice(0, 8).map((issue, i) => (
-                      <li
-                        key={i}
-                        className="rounded-md border border-amber-200/70 bg-white/60 px-2 py-1.5 dark:border-amber-900/50 dark:bg-slate-950/30"
-                      >
-                        <p className="font-medium opacity-95">
-                          {i + 1}. {issue.what}
-                        </p>
-                        {issue.quote && (
-                          <p className="mt-0.5 text-[10px] opacity-80">
-                            划线原文：
-                            <span className="fact-check-mark ml-0.5">{issue.quote}</span>
-                          </p>
-                        )}
-                        {issue.action && (
-                          <p className="mt-0.5 opacity-90">建议：{issue.action}</p>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            ) : (
-              <span className="font-medium">已复核：数字与引用未见明显无据项</span>
-            )}
-          </div>
+            {message.factCheck.status === 'revised'
+              ? '已复核 · 点击正文琥珀色划线或「证据不足」徽章查看说明（未改写原文）'
+              : '已复核 · 数字与引用未见明显无据项'}
+          </p>
         )}
 
         {/* Citations — 仅正文实际引用 */}

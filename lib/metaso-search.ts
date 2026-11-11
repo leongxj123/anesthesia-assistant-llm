@@ -118,6 +118,13 @@ function mapHitsToCitations(hits: MetasoHit[] | undefined | null, scope: MetasoS
       date: (hit.date || '').trim() || undefined,
       journal: METASO_SCOPE_INFO[scope].shortLabel,
     };
+    const thumb =
+      scope === 'image'
+        ? link
+        : scope === 'video'
+          ? (hit.coverImage || '').trim()
+          : '';
+    if (thumb) citation.thumbnailUrl = thumb;
     const authors = authorsOf(hit);
     if (authors) citation.authors = authors;
     out.push(citation);

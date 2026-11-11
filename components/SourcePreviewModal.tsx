@@ -20,6 +20,26 @@ import {
 export interface SourcePreviewState {
   info: SourceMarkerInfo;
   citations: Citation[];
+  /** 复核划线点开时附带的问题说明 */
+  factCheckIssue?: { quote?: string; what: string; action: string };
+  /** 本轮检索到的图片/视频（证据不足预览旁路展示；需用户开启对应 scope） */
+  mediaCitations?: Citation[];
+}
+
+function isImageCitation(c: Citation): boolean {
+  return (
+    c.metasoScope === 'image' ||
+    (!!c.thumbnailUrl && c.metasoScope !== 'video') ||
+    /\.(jpg|jpeg|png|gif|webp|bmp)(\?|$)/i.test(c.link || '')
+  );
+}
+
+function isVideoCitation(c: Citation): boolean {
+  return (
+    c.metasoScope === 'video' ||
+    /bilibili\.com\/video/i.test(c.link || '') ||
+    /youtube\.com|youtu\.be/i.test(c.link || '')
+  );
 }
 
 function sourceLabel(c: Citation): string {
@@ -41,6 +61,9 @@ function CitationCard({ citation, index }: { citation: Citation; index: number }
     citation.title &&
     citation.title.trim() !== title &&
     citation.title.trim().length > 0;
+  const asImage = isImageCitation(citation);
+  const asVideo = isVideoCitation(citation);
+  const thumb = citation.thumbnailUrl || (asImage ? citation.link : '');
 
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-600 dark:bg-slate-900">
@@ -80,6 +103,51 @@ function CitationCard({ citation, index }: { citation: Citation; index: number }
         {citation.date && <span>{citation.date}</span>}
         {citation.pmid && <span>PMID:{citation.pmid}</span>}
       </div>
+
+      {asImage && thumb && (
+        <a
+          href={citation.link || thumb}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-2 block overflow-hidden rounded-md border border-slate-100 dark:border-slate-700"
+        >
+          {/* 外链图片，next/image 不适用 */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={thumb}
+            alt={title}
+            className="max-h-56 w-full object-contain bg-slate-50 dark:bg-slate-950"
+          />
+        </a>
+      )}
+
+      {asVideo && (
+        <div className="mt-2 overflow-hidden rounded-md border border-slate-100 dark:border-slate-700">
+          {thumb ? (
+            <a href={citation.link} target="_blank" rel="noopener noreferrer" className="relative block">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={thumb}
+                alt={title}
+                className="max-h-48 w-full object-cover bg-slate-900"
+              />
+              <span className="absolute inset-0 flex items-center justify-center bg-black/35 text-sm font-semibold text-white">
+                ▶ 打开视频
+              </span>
+            </a>
+          ) : citation.link ? (
+            <a
+              href={citation.link}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center justify-center gap-2 bg-slate-900 px-3 py-6 text-sm font-medium text-white hover:bg-slate-800"
+            >
+              ▶ 打开视频链接
+            </a>
+          ) : null}
+        </div>
+      )}
+
       {snippetMd && (
         <div className="chat-markdown mt-2 max-h-[50vh] overflow-auto rounded-md border border-slate-100 bg-slate-50/80 p-2.5 text-xs leading-relaxed text-slate-700 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-200">
           <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>
@@ -87,6 +155,50 @@ function CitationCard({ citation, index }: { citation: Citation; index: number }
           </ReactMarkdown>
         </div>
       )}
+    </div>
+  );
+}
+
+function MediaStrip({ items }: { items: Citation[] }) {
+  if (items.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+        本轮检索到的图片 / 视频（需已开启对应秘塔范围；仅供参考，不宜单独作为剂量依据）
+      </p>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        {items.slice(0, 9).map((c, i) => {
+          const thumb = c.thumbnailUrl || (isImageCitation(c) ? c.link : '');
+          const video = isVideoCitation(c);
+          return (
+            <a
+              key={`${c.link}-${i}`}
+              href={c.link}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group relative overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-600 dark:bg-slate-950"
+              title={c.title}
+            >
+              {thumb ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={thumb} alt={c.title} className="aspect-video w-full object-cover" />
+              ) : (
+                <div className="flex aspect-video items-center justify-center bg-slate-800 text-xs text-white">
+                  {video ? '视频' : '媒体'}
+                </div>
+              )}
+              {video && (
+                <span className="absolute inset-0 flex items-center justify-center bg-black/30 text-lg text-white opacity-90 group-hover:bg-black/45">
+                  ▶
+                </span>
+              )}
+              <span className="absolute inset-x-0 bottom-0 truncate bg-black/55 px-1.5 py-0.5 text-[10px] text-white">
+                {c.title}
+              </span>
+            </a>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -192,15 +304,16 @@ export default function SourcePreviewModal({
 
   if (!preview) return null;
 
-  const { info, citations } = preview;
+  const { info, citations, factCheckIssue, mediaCitations = [] } = preview;
   const refCards = info.refIndices
     .map((n) => ({ n, c: citations[n - 1] }))
     .filter((x): x is { n: number; c: Citation } => !!x.c);
 
   const missingRefs = info.refIndices.filter((n) => !citations[n - 1]);
 
-  const title =
-    info.kind === 'ref'
+  const title = factCheckIssue
+    ? '复核待核说明'
+    : info.kind === 'ref'
       ? '参考文献原文'
       : info.kind === 'skill'
         ? 'Skill / 内置知识（已定位）'
@@ -331,29 +444,54 @@ export default function SourcePreviewModal({
             </div>
           )}
 
-          {info.kind === 'expert' && (
+          {(info.kind === 'expert' || factCheckIssue) && (
             <div className="space-y-3 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
-              {info.contextHint && (
+              {(factCheckIssue?.quote || info.contextHint) && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs dark:border-amber-800 dark:bg-amber-950/30">
-                  <p className="font-semibold text-amber-800 dark:text-amber-200">对应正文</p>
-                  <p className="mt-1 text-amber-900/80 dark:text-amber-100/80">{info.contextHint}</p>
+                  <p className="font-semibold text-amber-800 dark:text-amber-200">
+                    {factCheckIssue ? '划线原文' : '对应正文'}
+                  </p>
+                  <p className="mt-1 text-amber-900/80 dark:text-amber-100/80">
+                    {factCheckIssue?.quote || info.contextHint}
+                  </p>
                 </div>
               )}
-              <div className="space-y-2 text-xs leading-relaxed sm:text-sm">
-                <p>
-                  本条<strong>没有</strong>可核对的编号文献或 Skill 条目支撑——属于模型推断或惯例写法，系统因此标为「证据不足/未核实」，而不是「专家经验」。
-                </p>
-                <p>
-                  会诊依据三选一：① <code className="text-[11px]">[参考文献 k]</code>；② Skill
-                  内置知识；③ 两者皆无 →{' '}
-                  <code className="text-[11px]">[来源: 证据不足/未核实]</code>
-                  。请勿把此类内容当作权威专家意见采信。
-                </p>
-                <p className="text-slate-500">
-                  例如「术后每 2~4 h 测血糖」：机制或风险可有文献，具体频次常无硬证据 →
-                  应标证据不足，并由医师按科室规范决定。
-                </p>
-              </div>
+
+              {factCheckIssue && (
+                <div className="space-y-1.5 rounded-lg border border-amber-200 bg-white px-3 py-2.5 text-xs dark:border-amber-800 dark:bg-slate-950">
+                  <p>
+                    <span className="font-semibold text-amber-800 dark:text-amber-200">问题：</span>
+                    {factCheckIssue.what}
+                  </p>
+                  {factCheckIssue.action && (
+                    <p>
+                      <span className="font-semibold text-amber-800 dark:text-amber-200">建议：</span>
+                      {factCheckIssue.action}
+                    </p>
+                  )}
+                  <p className="text-[11px] text-slate-500">系统未改写正文；请医师按科室规范核对后采信。</p>
+                </div>
+              )}
+
+              {!factCheckIssue && (
+                <div className="space-y-2 text-xs leading-relaxed sm:text-sm">
+                  <p>
+                    本条<strong>没有</strong>可核对的编号文献或 Skill 条目支撑——属于模型推断或惯例写法，系统因此标为「证据不足/未核实」，而不是「专家经验」。
+                  </p>
+                  <p>
+                    会诊依据三选一：① <code className="text-[11px]">[参考文献 k]</code>；② Skill
+                    内置知识；③ 两者皆无 →{' '}
+                    <code className="text-[11px]">[来源: 证据不足/未核实]</code>
+                    。请勿把此类内容当作权威专家意见采信。
+                  </p>
+                  <p className="text-slate-500">
+                    例如「术后每 2~4 h 测血糖」：机制或风险可有文献，具体频次常无硬证据 →
+                    应标证据不足，并由医师按科室规范决定。
+                  </p>
+                </div>
+              )}
+
+              <MediaStrip items={mediaCitations} />
             </div>
           )}
 

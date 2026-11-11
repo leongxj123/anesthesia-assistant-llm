@@ -72,6 +72,7 @@ describe('mapMetasoResponseToCitations', () => {
     );
     assert.equal(images[0].link, 'https://cdn.ex.com/a.jpg');
     assert.equal(images[0].metasoScope, 'image');
+    assert.equal(images[0].thumbnailUrl, 'https://cdn.ex.com/a.jpg');
     assert.ok((images[0].snippet || '').includes('800'));
 
     const videos = mapMetasoResponseToCitations(
@@ -82,12 +83,14 @@ describe('mapMetasoResponseToCitations', () => {
             link: 'https://www.bilibili.com/video/av1',
             snippet: '喉镜打开气道',
             duration: '662',
+            coverImage: 'https://i0.hdslb.com/bfs/cover.png',
           },
         ],
       },
       'video'
     );
     assert.equal(videos[0].metasoScope, 'video');
+    assert.equal(videos[0].thumbnailUrl, 'https://i0.hdslb.com/bfs/cover.png');
     assert.ok((videos[0].snippet || '').includes('喉镜'));
   });
 });

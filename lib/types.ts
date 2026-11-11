@@ -57,6 +57,8 @@ export interface Citation {
   source?: 'pubmed' | 'metaso' | 'deepseek';
   /** 秘塔子类型（学术/文库/图片/视频） */
   metasoScope?: MetasoScope;
+  /** 视频封面 / 图片缩略图（多媒体预览） */
+  thumbnailUrl?: string;
   journal?: string;
   pmid?: string;
   snippet?: string;
