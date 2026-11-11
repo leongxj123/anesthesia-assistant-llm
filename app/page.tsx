@@ -32,7 +32,13 @@ import {
   shouldSkipLiteratureSearch,
 } from '@/lib/query-intent';
 import { formatNumberedCitations, sanitizeEvidenceMarkers } from '@/lib/citation-utils';
-import { buildFactCheckMessages, parseFactCheckResponse } from '@/lib/reply-fact-check';
+import {
+  buildFactCheckMessages,
+  buildGapExtractMessages,
+  buildGapSearchAgentInput,
+  parseFactCheckResponse,
+  parseGapSearchResponse,
+} from '@/lib/reply-fact-check';
 import { buildApiMessages } from '@/lib/build-api-messages';
 import { runSearchAgent } from '@/lib/run-search-agent';
 import {
@@ -758,7 +764,10 @@ export default function Home() {
         }
 
         const factCheckOn = settings.replyFactCheckEnabled !== false;
-        let steps = createInitialWorkflow(withLiterature, factCheckOn);
+        // 复核前可对「既非 Skill 也非已有文献」的主张再联网找依据（需联网开）
+        const gapSearchOn =
+          factCheckOn && litConfig.enabled && activeSources.length > 0 && !skipLitIntent;
+        let steps = createInitialWorkflow(withLiterature, factCheckOn, gapSearchOn);
         setWorkflowSteps(steps);
         setWorkflowVisible(true);
 
@@ -1011,7 +1020,7 @@ export default function Home() {
           return;
         }
 
-        // 回复前事实/数字复核：低温二次检查，只降级无据数字，禁止另编数值
+        // 回复前：先对无据主张补检索，再复核（有文献优先引用，仍无据才降级）
         const draft = assistantMsgRef.current.content || '';
         const canFactCheck =
           factCheckOn &&
@@ -1019,32 +1028,143 @@ export default function Home() {
           !draft.includes('**错误**') &&
           !draft.includes('（已停止生成）');
 
-        if (canFactCheck) {
+        const buildVerifyBody = (messages: ReturnType<typeof buildFactCheckMessages>) => {
+          const body: Record<string, unknown> = { messages };
+          if (provider && (provider.apiKey || provider.apiUrl || provider.model)) {
+            if (provider.apiUrl) body.apiUrl = provider.apiUrl;
+            if (provider.apiKey) body.apiKey = provider.apiKey;
+            if (provider.model && !isVisionModel(provider.model)) {
+              body.model = provider.model;
+            } else {
+              body.model = 'deepseek-chat';
+            }
+          }
+          return body;
+        };
+
+        let didGapSearch = false;
+
+        if (canFactCheck && gapSearchOn) {
           setWorkflowVisible(true);
-          setWorkflowSteps((prev) => setWorkflowStep(prev, 'factcheck', 'active', '数字与引用'));
+          setWorkflowSteps((prev) => setWorkflowStep(prev, 'gapsearch', 'active', '扫描无据主张'));
           try {
-            const fcMessages = buildFactCheckMessages({
-              draft,
-              patientInfo: patientInfoText || undefined,
-              userQuestion: userContent,
-              citations: literatureCitations,
+            const gapRes = await fetch('/api/fact-check', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(
+                buildVerifyBody(
+                  buildGapExtractMessages({
+                    draft,
+                    patientInfo: patientInfoText || undefined,
+                    existingCitations: literatureCitations,
+                  })
+                )
+              ),
+              signal,
             });
-            const fcBody: Record<string, unknown> = { messages: fcMessages };
-            if (provider && (provider.apiKey || provider.apiUrl || provider.model)) {
-              if (provider.apiUrl) fcBody.apiUrl = provider.apiUrl;
-              if (provider.apiKey) fcBody.apiKey = provider.apiKey;
-              // 复核用文本模型即可；避免误用 vision
-              if (provider.model && !isVisionModel(provider.model)) {
-                fcBody.model = provider.model;
-              } else {
-                fcBody.model = 'deepseek-chat';
-              }
+
+            if (signal.aborted) {
+              markStopped();
+              return;
             }
 
+            if (gapRes.ok) {
+              const gapData = (await gapRes.json()) as { content?: string };
+              const { queries, gaps } = parseGapSearchResponse(gapData.content || '');
+              if (queries.length > 0) {
+                setWorkflowSteps((prev) =>
+                  setWorkflowStep(prev, 'gapsearch', 'active', `补检索 ${queries.length} 条`)
+                );
+                const gapAgent = await runSearchAgent({
+                  userInput: buildGapSearchAgentInput({
+                    gaps,
+                    queries,
+                    caseHint: userContent,
+                  }),
+                  sources: activeSources,
+                  provider: provider
+                    ? { apiUrl: provider.apiUrl, apiKey: provider.apiKey, model: provider.model }
+                    : undefined,
+                  executor: {
+                    deepseekSearch: (q, ori) => searchDeepSeekWeb(q, ori, signal),
+                    deepseekFetch: (url) => fetchDeepSeekPage(url, signal),
+                    metasoSearch: (q) => searchMetaso(q, false, signal),
+                    pubmedSearch: (q) => searchPubMed(q, signal),
+                  },
+                  maxRounds: 3,
+                  signal,
+                  onTrace: (item) => {
+                    setWorkflowSteps((prev) =>
+                      setWorkflowStep(prev, 'gapsearch', 'active', item.summary.slice(0, 36))
+                    );
+                  },
+                });
+
+                if (signal.aborted) {
+                  markStopped();
+                  return;
+                }
+
+                const mergedPool = [...literatureCitations, ...gapAgent.citations];
+                const filterQuery = buildLiteratureFilterQuery(baseHistory, userContent);
+                literatureCitations = filterRelevantCitations(
+                  mergedPool,
+                  filterQuery,
+                  12,
+                  litConfig.sourceWeights
+                );
+                didGapSearch = true;
+                setWorkflowSteps((prev) =>
+                  setWorkflowStep(
+                    prev,
+                    'gapsearch',
+                    'done',
+                    `+${gapAgent.citations.length} 候选 / 保留 ${literatureCitations.length}`
+                  )
+                );
+              } else {
+                setWorkflowSteps((prev) => setWorkflowStep(prev, 'gapsearch', 'done', '无缺口'));
+              }
+            } else {
+              setWorkflowSteps((prev) => setWorkflowStep(prev, 'gapsearch', 'done', '扫描跳过'));
+            }
+          } catch (gapErr) {
+            if (gapErr instanceof Error && gapErr.name === 'AbortError') {
+              markStopped();
+              return;
+            }
+            console.warn('[GapSearch]', gapErr);
+            setWorkflowSteps((prev) => setWorkflowStep(prev, 'gapsearch', 'done', '补检索跳过'));
+          }
+        } else if (factCheckOn && !gapSearchOn) {
+          setWorkflowSteps((prev) => setWorkflowStep(prev, 'gapsearch', 'skipped'));
+        }
+
+        if (canFactCheck) {
+          setWorkflowVisible(true);
+          setWorkflowSteps((prev) =>
+            setWorkflowStep(
+              prev,
+              'factcheck',
+              'active',
+              didGapSearch ? '对照补检文献' : '数字与引用'
+            )
+          );
+          try {
             const fcRes = await fetch('/api/fact-check', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(fcBody),
+              body: JSON.stringify(
+                buildVerifyBody(
+                  buildFactCheckMessages({
+                    draft,
+                    patientInfo: patientInfoText || undefined,
+                    userQuestion: userContent,
+                    citations: literatureCitations,
+                    didGapSearch,
+                  })
+                )
+              ),
               signal,
             });
 
@@ -1082,9 +1202,7 @@ export default function Home() {
             } else {
               const errData = (await fcRes.json().catch(() => ({}))) as { error?: string };
               console.warn('[FactCheck]', errData.error || fcRes.status);
-              setWorkflowSteps((prev) =>
-                setWorkflowStep(prev, 'factcheck', 'done', '复核跳过')
-              );
+              setWorkflowSteps((prev) => setWorkflowStep(prev, 'factcheck', 'done', '复核跳过'));
               setErrorMsg('事实复核未完成，已展示生成稿；请人工核对剂量与引用。');
             }
           } catch (fcErr) {

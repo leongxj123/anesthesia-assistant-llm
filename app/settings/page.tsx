@@ -275,10 +275,11 @@ export default function SettingsPage() {
       <section className="mb-10">
         <h2 className="mb-1 text-lg font-semibold text-slate-700 dark:text-slate-200">回复前事实复核</h2>
         <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-          流式生成结束后，再用低温模型按「Skill / 编号文献 / 患者信息」三源核对。
-          既非 Skill、也非检索的确定数字视为可能瞎编，会降级为专家经验或「请核对说明书」，
+          流式生成结束后：先扫描既非 Skill、也非已有文献的主张并
+          <span className="font-medium text-slate-600 dark:text-slate-300">联网补检索</span>
+          （需开启联网）；再按三源复核。有依据则引用保留数字，仍无据才降级为专家经验或「请核对说明书」，
           <span className="font-medium text-slate-600 dark:text-slate-300">不会另编「正确」数值</span>
-          。开启后每轮约多一次 API 调用。
+          。开启后每轮可能多 1～2 次 API / 检索。
         </p>
         <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-4 dark:border-slate-700 dark:bg-slate-800">
           <div className="min-w-0">
@@ -317,9 +318,9 @@ export default function SettingsPage() {
           <li>- 会诊模式：结构化患者信息随会话隔离保存，切换对话不会串台</li>
           <li>- 附件可多选（有大小上限）；图片可单张删除；支持拖放上传</li>
           <li>- 「联网检索」可开关，并可调整秘塔 / PubMed / DeepSeek 权重</li>
-          <li>- 「回复前事实复核」默认开：生成后再核对数字/引用，可在上方关闭</li>
+          <li>- 「回复前事实复核」默认开：生成后先缺口补检索，再核对数字/引用</li>
           <li>- 助手消息可「重新生成」；生成中可停止</li>
-          <li>- Agent：同轮多源并发 → 相关过滤 → 增强生成 →（可选）事实复核</li>
+          <li>- Agent：检索过滤 → 生成 →（可选）缺口补检索 → 事实复核</li>
           <li>- 上方可为每套模型点「测试连接」验证 Key</li>
           <li>- 侧边栏「历史」可恢复对话；输出仅供临床参考</li>
         </ul>

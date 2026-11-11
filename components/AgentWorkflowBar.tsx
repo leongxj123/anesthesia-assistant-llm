@@ -1,6 +1,12 @@
 'use client';
 
-export type WorkflowStepId = 'planning' | 'searching' | 'filtering' | 'generating' | 'factcheck';
+export type WorkflowStepId =
+  | 'planning'
+  | 'searching'
+  | 'filtering'
+  | 'generating'
+  | 'gapsearch'
+  | 'factcheck';
 
 export type WorkflowStepStatus = 'pending' | 'active' | 'done' | 'skipped';
 
@@ -15,6 +21,7 @@ const STEP_LABELS: Record<WorkflowStepId, string> = {
   searching: 'Tool调用',
   filtering: '证据过滤',
   generating: '增强生成',
+  gapsearch: '缺口补检索',
   factcheck: '事实复核',
 };
 
@@ -62,7 +69,9 @@ export default function AgentWorkflowBar({ steps, visible }: AgentWorkflowBarPro
                           : 'bg-slate-200 text-slate-500 dark:bg-slate-700'
                     }`}
                   >
-                    {isDone ? '✓' : isActive ? (
+                    {isDone ? (
+                      '✓'
+                    ) : isActive ? (
                       <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
                     ) : (
                       index + 1
@@ -89,7 +98,9 @@ export default function AgentWorkflowBar({ steps, visible }: AgentWorkflowBarPro
 
 export function createInitialWorkflow(
   withLiterature: boolean,
-  withFactCheck: boolean = true
+  withFactCheck: boolean = true,
+  /** 复核前对无据主张再联网补检索（需联网开且开启复核） */
+  withGapSearch: boolean = false
 ): WorkflowStepState[] {
   const lit: WorkflowStepState[] = withLiterature
     ? [
@@ -106,6 +117,7 @@ export function createInitialWorkflow(
   return [
     ...lit,
     { id: 'generating', status: 'pending' },
+    { id: 'gapsearch', status: withGapSearch ? 'pending' : 'skipped' },
     { id: 'factcheck', status: withFactCheck ? 'pending' : 'skipped' },
   ];
 }
