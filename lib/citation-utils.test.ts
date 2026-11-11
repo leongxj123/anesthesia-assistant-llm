@@ -5,6 +5,8 @@ import {
   sanitizeSourceMarkers,
   sanitizeEvidenceMarkers,
   formatNumberedCitations,
+  formatCitationSnippetForDisplay,
+  displayCitationTitle,
 } from './citation-utils';
 
 describe('sanitizeCitationMarkers', () => {
@@ -22,9 +24,13 @@ describe('sanitizeCitationMarkers', () => {
 });
 
 describe('sanitizeSourceMarkers', () => {
-  it('keeps soft labels', () => {
-    const out = sanitizeSourceMarkers('停药 [来源: 专家经验]', false);
-    assert.equal(out.includes('[来源: 专家经验]'), true);
+  it('normalizes ungrounded and legacy expert labels', () => {
+    const out = sanitizeSourceMarkers(
+      '停药 [来源: 专家经验] 监测 [来源: 证据不足]',
+      false
+    );
+    assert.equal(out.includes('[来源: 证据不足/未核实]'), true);
+    assert.equal(out.includes('[来源: 专家经验]'), false);
   });
 
   it('downgrades named guideline when no numbered cites', () => {
@@ -40,7 +46,7 @@ describe('sanitizeSourceMarkers', () => {
 
   it('rewrites empty or placeholder sources', () => {
     const out = sanitizeSourceMarkers('a [来源: ] b [来源: 未知]', false);
-    assert.equal(out.includes('[来源: 专家经验]'), true);
+    assert.equal(out.includes('[来源: 证据不足/未核实]'), true);
     assert.equal(out.includes('[来源: ]'), false);
   });
 });
@@ -64,5 +70,35 @@ describe('formatNumberedCitations', () => {
     ]);
     assert.equal(text.startsWith('[1]'), true);
     assert.equal(text.includes('[2]'), true);
+  });
+});
+
+describe('formatCitationSnippetForDisplay', () => {
+  it('strips latex math wrappers', () => {
+    const out = formatCitationSnippetForDisplay(
+      '直径\\(5\\mathrm{cm}\\) 或 \\(\\geq 5\\mathrm{cm}\\)，约\\(10\\% \\sim 20\\%\\)'
+    );
+    assert.equal(out.includes('\\('), false);
+    assert.equal(out.includes('\\mathrm'), false);
+    assert.match(out, /5\s*cm/);
+    assert.match(out, /≥/);
+    assert.match(out, /10%\s*~\s*20%/);
+  });
+
+  it('breaks inline markdown headings', () => {
+    const out = formatCitationSnippetForDisplay('前文## 1 相关定义 后文');
+    assert.match(out, /\n\n## 1 相关定义/);
+  });
+});
+
+describe('displayCitationTitle', () => {
+  it('falls back to journal for fragment titles', () => {
+    const title = displayCitationTitle({
+      title: '（每天2次），9月26日加量至10 mg（每天3次），',
+      journal: '协和医学杂志',
+      link: 'https://example.com',
+      source: 'deepseek',
+    });
+    assert.equal(title, '协和医学杂志');
   });
 });

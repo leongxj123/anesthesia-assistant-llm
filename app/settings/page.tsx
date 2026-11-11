@@ -277,7 +277,7 @@ export default function SettingsPage() {
         <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
           流式生成结束后：先扫描既非 Skill、也非已有文献的主张并
           <span className="font-medium text-slate-600 dark:text-slate-300">联网补检索</span>
-          （需开启联网）；再按三源复核。有依据则引用保留数字，仍无据才降级为专家经验或「请核对说明书」，
+          （需开启联网）；再按三源复核。有依据则引用保留数字，仍无据才降级为「证据不足/未核实」或「请核对说明书」，
           <span className="font-medium text-slate-600 dark:text-slate-300">不会另编「正确」数值</span>
           。开启后每轮可能多 1～2 次 API / 检索。
         </p>

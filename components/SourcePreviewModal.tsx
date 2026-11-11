@@ -8,6 +8,10 @@ import type { SourceMarkerInfo } from '@/lib/source-markers';
 import { getBuiltinKnowledgeText } from '@/lib/skill-content';
 import { normalizeMarkdownEmphasis } from '@/lib/markdown-normalize';
 import {
+  displayCitationTitle,
+  formatCitationSnippetForDisplay,
+} from '@/lib/citation-utils';
+import {
   locateSkillPassages,
   splitHighlightedText,
   wrapHitsForDisplay,
@@ -26,6 +30,13 @@ function sourceLabel(c: Citation): string {
 }
 
 function CitationCard({ citation, index }: { citation: Citation; index: number }) {
+  const title = displayCitationTitle(citation);
+  const snippetMd = formatCitationSnippetForDisplay(citation.snippet || '');
+  const showRawTitle =
+    citation.title &&
+    citation.title.trim() !== title &&
+    citation.title.trim().length > 0;
+
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-600 dark:bg-slate-900">
       <div className="mb-1 flex flex-wrap items-center gap-1.5">
@@ -43,11 +54,14 @@ function CitationCard({ citation, index }: { citation: Citation; index: number }
           rel="noopener noreferrer"
           className="text-sm font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
         >
-          {citation.title || citation.link}
+          {title}
         </a>
       ) : (
-        <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
-          {citation.title || '（无标题）'}
+        <p className="text-sm font-medium text-slate-800 dark:text-slate-100">{title}</p>
+      )}
+      {showRawTitle && (
+        <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-400" title={citation.title}>
+          抓取标题：{citation.title}
         </p>
       )}
       <div className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-slate-400">
@@ -57,14 +71,16 @@ function CitationCard({ citation, index }: { citation: Citation; index: number }
             {citation.authors.length > 3 ? ' et al.' : ''}
           </span>
         )}
-        {citation.journal && <span>{citation.journal}</span>}
+        {citation.journal && citation.journal !== title && <span>{citation.journal}</span>}
         {citation.date && <span>{citation.date}</span>}
         {citation.pmid && <span>PMID:{citation.pmid}</span>}
       </div>
-      {citation.snippet && (
-        <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-          {citation.snippet}
-        </p>
+      {snippetMd && (
+        <div className="chat-markdown mt-2 max-h-[50vh] overflow-auto rounded-md border border-slate-100 bg-slate-50/80 p-2.5 text-xs leading-relaxed text-slate-700 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-200">
+          <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>
+            {normalizeMarkdownEmphasis(snippetMd)}
+          </ReactMarkdown>
+        </div>
       )}
     </div>
   );
@@ -184,7 +200,7 @@ export default function SourcePreviewModal({
       : info.kind === 'skill'
         ? 'Skill / 内置知识（已定位）'
         : info.kind === 'expert'
-          ? '专家经验说明'
+          ? '证据不足 / 未核实说明'
           : '来源说明';
 
   return (
@@ -311,21 +327,28 @@ export default function SourcePreviewModal({
           )}
 
           {info.kind === 'expert' && (
-            <div className="space-y-2 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
+            <div className="space-y-3 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
               {info.contextHint && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs dark:border-amber-800 dark:bg-amber-950/30">
                   <p className="font-semibold text-amber-800 dark:text-amber-200">对应正文</p>
                   <p className="mt-1 text-amber-900/80 dark:text-amber-100/80">{info.contextHint}</p>
                 </div>
               )}
-              <p>
-                该主张标注为<strong>专家经验</strong>
-                {/证据不足/.test(info.sourceText) ? '，且声明证据不足' : ''}
-                ：既未对应本条编号文献，也未声明来自 Skill 内置知识条目。
-              </p>
-              <p className="text-xs text-slate-500">
-                请结合最新指南、药品说明书与临床判断审慎采信；需要时可开启联网检索并重新生成。
-              </p>
+              <div className="space-y-2 text-xs leading-relaxed sm:text-sm">
+                <p>
+                  本条<strong>没有</strong>可核对的编号文献或 Skill 条目支撑——属于模型推断或惯例写法，系统因此标为「证据不足/未核实」，而不是「专家经验」。
+                </p>
+                <p>
+                  会诊依据三选一：① <code className="text-[11px]">[参考文献 k]</code>；② Skill
+                  内置知识；③ 两者皆无 →{' '}
+                  <code className="text-[11px]">[来源: 证据不足/未核实]</code>
+                  。请勿把此类内容当作权威专家意见采信。
+                </p>
+                <p className="text-slate-500">
+                  例如「术后每 2~4 h 测血糖」：机制或风险可有文献，具体频次常无硬证据 →
+                  应标证据不足，并由医师按科室规范决定。
+                </p>
+              </div>
             </div>
           )}
 

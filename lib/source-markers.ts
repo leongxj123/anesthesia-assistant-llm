@@ -85,9 +85,14 @@ export function classifySourceMarker(full: string): SourceMarkerInfo {
   if (/Skill|内置知识/i.test(src)) {
     return { kind: 'skill', full, label: 'Skill 内置', refIndices: [], sourceText: src };
   }
-  if (/专家经验|临床共识|临床实践|证据不足/.test(src)) {
-    const short = /证据不足/.test(src) ? '专家经验·证据不足' : '专家经验';
-    return { kind: 'expert', full, label: short, refIndices: [], sourceText: src };
+  if (/证据不足|未核实|缺乏可核对|专家经验|临床共识|临床实践/.test(src)) {
+    return {
+      kind: 'expert',
+      full,
+      label: '证据不足',
+      refIndices: [],
+      sourceText: src,
+    };
   }
   if (/指南|共识|Guideline/i.test(src)) {
     const short = src.length > 18 ? `${src.slice(0, 16)}…` : src;

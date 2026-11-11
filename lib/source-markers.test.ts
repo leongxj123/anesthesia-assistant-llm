@@ -27,10 +27,13 @@ describe('classifySourceMarker', () => {
     assert.equal(info.label, 'Skill 内置');
   });
 
-  it('classifies expert source', () => {
-    const info = classifySourceMarker('[来源: 专家经验]');
+  it('classifies ungrounded / legacy expert source', () => {
+    const info = classifySourceMarker('[来源: 证据不足/未核实]');
     assert.equal(info.kind, 'expert');
-    assert.equal(info.label, '专家经验');
+    assert.equal(info.label, '证据不足');
+    const legacy = classifySourceMarker('[来源: 专家经验]');
+    assert.equal(legacy.kind, 'expert');
+    assert.equal(legacy.label, '证据不足');
   });
 });
 
