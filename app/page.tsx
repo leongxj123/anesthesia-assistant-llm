@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import Link from 'next/link';
 import ChatMessage from '@/components/ChatMessage';
 import ChatInput from '@/components/ChatInput';
 import ModeToggle from '@/components/ModeToggle';
@@ -37,6 +36,7 @@ import {
   sanitizeEvidenceMarkers,
 } from '@/lib/citation-utils';
 import {
+  applyFactCheckUnderlines,
   buildFactCheckMessages,
   buildGapExtractMessages,
   buildGapSearchAgentInput,
@@ -114,7 +114,16 @@ function WelcomeCard({
           <button type="button" onClick={onStartChat} className={modeBtn(mode === 'freeChat')} aria-pressed={mode === 'freeChat'}>
             问答模式
           </button>
-          <Link href="/settings" className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300">API 设置</Link>
+          <a
+            href="/settings"
+            onClick={(e) => {
+              e.preventDefault();
+              window.location.assign('/settings');
+            }}
+            className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
+          >
+            API 设置
+          </a>
         </div>
         <div className="border-t border-slate-100 pt-4 text-left dark:border-slate-800">
           <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-400">演示样例（脱敏）</p>
@@ -1180,14 +1189,13 @@ export default function Home() {
 
             if (fcRes.ok) {
               const fcData = (await fcRes.json()) as { content?: string; error?: string };
+              // 复核只标注问题，不改写正文
               const parsed = parseFactCheckResponse(fcData.content || '', draft);
-              const finalContent = sanitizeEvidenceMarkers(
-                parsed.content,
-                literatureCitations.length
-              );
+              const cleaned = sanitizeEvidenceMarkers(draft, literatureCitations.length);
+              const annotated = applyFactCheckUnderlines(cleaned, parsed.issues);
               patchAssistant({
                 ...assistantMsgRef.current,
-                content: finalContent,
+                content: annotated,
                 factCheck: {
                   status: parsed.status,
                   issues: parsed.issues,
@@ -1200,7 +1208,7 @@ export default function Home() {
                   'factcheck',
                   'done',
                   parsed.status === 'revised'
-                    ? `已修正 ${parsed.issues.length || 1} 处`
+                    ? `待核对 ${parsed.issues.length || 1} 处`
                     : '通过'
                 )
               );
@@ -1455,15 +1463,32 @@ export default function Home() {
                   </svg>
                 )}
               </button>
-              <Link
+              <a
                 href="/settings"
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                title="设置"
+                onClick={(e) => {
+                  // 避免 App Router 软导航偶发无响应：强制进入设置页
+                  e.preventDefault();
+                  window.location.assign('/settings');
+                }}
+                className="relative z-20 flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 sm:gap-1.5 sm:px-2.5"
+                title="打开设置（API / 联网 / 复核）"
+                aria-label="设置"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4.5 w-4.5">
-                  <path fillRule="evenodd" d="M8.34 1.804A1 1 0 0 1 9.32 1h1.36a1 1 0 0 1 .98.804l.295 1.473c.497.2.966.46 1.397.772l1.424-.467a1 1 0 0 1 1.164.49l.68 1.178a1 1 0 0 1-.184 1.215l-1.13 1.005a6.025 6.025 0 0 1 0 1.06l1.13 1.005a1 1 0 0 1 .183 1.215l-.68 1.178a1 1 0 0 1-1.163.49l-1.424-.467a5.954 5.954 0 0 1-1.398.772l-.294 1.473A1 1 0 0 1 10.68 19H9.32a1 1 0 0 1-.98-.804l-.295-1.473a5.954 5.954 0 0 1-1.397-.772l-1.424.467a1 1 0 0 1-1.164-.49l-.68-1.178a1 1 0 0 1 .184-1.215l1.13-1.005a6.024 6.024 0 0 1 0-1.06l-1.13-1.005a1 1 0 0 1-.184-1.215l.68-1.178a1 1 0 0 1 1.164-.49l1.424.467c.431-.312.9-.572 1.397-.772l.295-1.473ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" clipRule="evenodd" />
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 20 20"
+                  fill="currentColor"
+                  className="pointer-events-none h-4 w-4 shrink-0"
+                  aria-hidden
+                >
+                  <path
+                    fillRule="evenodd"
+                    d="M8.34 1.804A1 1 0 0 1 9.32 1h1.36a1 1 0 0 1 .98.804l.295 1.473c.497.2.966.46 1.397.772l1.424-.467a1 1 0 0 1 1.164.49l.68 1.178a1 1 0 0 1-.184 1.215l-1.13 1.005a6.025 6.025 0 0 1 0 1.06l1.13 1.005a1 1 0 0 1 .183 1.215l-.68 1.178a1 1 0 0 1-1.163.49l-1.424-.467a5.954 5.954 0 0 1-1.398.772l-.294 1.473A1 1 0 0 1 10.68 19H9.32a1 1 0 0 1-.98-.804l-.295-1.473a5.954 5.954 0 0 1-1.397-.772l-1.424.467a1 1 0 0 1-1.164-.49l-.68-1.178a1 1 0 0 1 .184-1.215l1.13-1.005a6.024 6.024 0 0 1 0-1.06l-1.13-1.005a1 1 0 0 1-.184-1.215l.68-1.178a1 1 0 0 1 1.164-.49l1.424.467c.431-.312.9-.572 1.397-.772l.295-1.473ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"
+                    clipRule="evenodd"
+                  />
                 </svg>
-              </Link>
+                <span>设置</span>
+              </a>
             </div>
           </div>
 

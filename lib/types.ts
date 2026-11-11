@@ -24,8 +24,9 @@ export interface MessageImage {
 }
 
 export interface MessageFactCheckMeta {
+  /** revised = 发现待核对问题（正文保留原稿并划线） */
   status: 'ok' | 'revised';
-  issues: Array<{ what: string; action: string }>;
+  issues: Array<{ quote?: string; what: string; action: string }>;
 }
 
 export interface ChatMessage {

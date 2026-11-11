@@ -188,6 +188,22 @@ body {
 .chat-markdown h2 { font-size: 1rem; }
 .chat-markdown h3 { font-size: 0.9375rem; }
 
+/* 事实复核：问题片段划线（不改写正文） */
+.fact-check-mark {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-color: #f59e0b;
+  text-underline-offset: 2px;
+  background: color-mix(in srgb, #fbbf24 18%, transparent);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.dark .fact-check-mark {
+  text-decoration-color: #fbbf24;
+  background: color-mix(in srgb, #f59e0b 22%, transparent);
+}
+
 .chat-markdown a {
   color: #2563eb;
   text-decoration: underline;

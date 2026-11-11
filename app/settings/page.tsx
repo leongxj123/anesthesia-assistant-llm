@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useSyncExternalStore } from 'react';
-import Link from 'next/link';
 import { AppSettings, APIProvider } from '@/lib/types';
 import {
   loadSettings,
@@ -123,15 +122,29 @@ export default function SettingsPage() {
         <Toast message={toast.message} tone={toast.tone} onClose={() => setToast(null)} />
       )}
 
-      <Link
+      <a
         href="/"
+        onClick={(e) => {
+          e.preventDefault();
+          window.location.assign('/');
+        }}
         className="mb-6 inline-flex items-center gap-1 text-sm text-slate-500 transition-colors hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
       >
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
-          <path fillRule="evenodd" d="M17 10a.75.75 0 0 1-.75.75H5.612l4.158 3.96a.75.75 0 1 1-1.04 1.08l-5.5-5.25a.75.75 0 0 1 0-1.08l5.5-5.25a.75.75 0 1 1 1.04 1.08L5.612 9.25H16.25A.75.75 0 0 1 17 10Z" clipRule="evenodd" />
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 20 20"
+          fill="currentColor"
+          className="pointer-events-none h-4 w-4"
+          aria-hidden
+        >
+          <path
+            fillRule="evenodd"
+            d="M17 10a.75.75 0 0 1-.75.75H5.612l4.158 3.96a.75.75 0 1 1-1.04 1.08l-5.5-5.25a.75.75 0 0 1 0-1.08l5.5-5.25a.75.75 0 1 1 1.04 1.08L5.612 9.25H16.25A.75.75 0 0 1 17 10Z"
+            clipRule="evenodd"
+          />
         </svg>
         返回
-      </Link>
+      </a>
 
       <h1 className="mb-8 text-2xl font-bold text-slate-800 dark:text-slate-100">设置</h1>
 
@@ -277,7 +290,8 @@ export default function SettingsPage() {
         <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
           流式生成结束后：先扫描既非 Skill、也非已有文献的主张并
           <span className="font-medium text-slate-600 dark:text-slate-300">联网补检索</span>
-          （需开启联网）；再按三源复核。有依据则引用保留数字，仍无据才降级为「证据不足/未核实」或「请核对说明书」，
+          （需开启联网）；再按三源复核。有依据则不报问题；仍无据则在正文划线标注并给出改法建议，
+          <strong className="font-medium text-slate-600 dark:text-slate-300">不自动改写正文</strong>；
           <span className="font-medium text-slate-600 dark:text-slate-300">不会另编「正确」数值</span>
           。开启后每轮可能多 1～2 次 API / 检索。
         </p>

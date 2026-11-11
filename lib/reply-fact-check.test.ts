@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  applyFactCheckUnderlines,
   buildFactCheckMessages,
   buildGapExtractMessages,
   buildGapSearchAgentInput,
@@ -20,20 +21,31 @@ describe('parseFactCheckResponse', () => {
     assert.equal(out.content, '原文');
   });
 
-  it('parses fenced revised json', () => {
+  it('keeps draft body and ignores model rewrite', () => {
     const raw = `\`\`\`json
-{"status":"revised","issues":[{"what":"剂量 999mg","action":"改为不确定表述"}],"content":"已修正正文"}
+{"status":"revised","issues":[{"quote":"999mg","what":"剂量无据","action":"改为证据不足/未核实"}],"content":"已修正正文"}
 \`\`\``;
-    const out = parseFactCheckResponse(raw, '草稿');
+    const out = parseFactCheckResponse(raw, '草稿含999mg剂量');
     assert.equal(out.status, 'revised');
-    assert.equal(out.content, '已修正正文');
+    assert.equal(out.content, '草稿含999mg剂量');
     assert.equal(out.issues.length, 1);
+    assert.equal(out.issues[0].quote, '999mg');
   });
 
   it('falls back on garbage', () => {
     const out = parseFactCheckResponse('不是json', '草稿');
     assert.equal(out.status, 'ok');
     assert.equal(out.content, '草稿');
+  });
+});
+
+describe('applyFactCheckUnderlines', () => {
+  it('wraps matching quotes', () => {
+    const out = applyFactCheckUnderlines('停华法林5天并桥接', [
+      { quote: '华法林5天', what: '时窗无据', action: '请核对指南' },
+    ]);
+    assert.equal(out.includes('⟪华法林5天⟫'), true);
+    assert.equal(out.startsWith('停'), true);
   });
 });
 
@@ -99,6 +111,6 @@ describe('buildFactCheckMessages', () => {
     assert.ok(user.includes('68岁'));
     assert.ok(user.includes('[1]'));
     assert.ok(user.includes('补检索') || user.includes('补充'));
-    assert.ok(String(msgs[0].content).includes('优先补证据') || String(msgs[0].content).includes('编号文献'));
+    assert.ok(String(msgs[0].content).includes('不改写') || String(msgs[0].content).includes('编号文献'));
   });
 });

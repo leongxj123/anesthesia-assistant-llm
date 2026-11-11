@@ -11,12 +11,16 @@ import {
   decorateSourceMarkerNodes,
   type SourceMarkerClickHandler,
 } from '@/lib/source-markers';
+import {
+  decorateFactCheckMarkNodes,
+  stripFactCheckMarks,
+} from '@/lib/fact-check-display';
 import type { Components } from 'react-markdown';
 import SourcePreviewModal, { type SourcePreviewState } from '@/components/SourcePreviewModal';
 
 function buildMarkdownComponents(onSourceClick?: SourceMarkerClickHandler): Components {
   const decorate = (children: React.ReactNode) =>
-    decorateSourceMarkerNodes(children, { onClick: onSourceClick });
+    decorateSourceMarkerNodes(decorateFactCheckMarkNodes(children), { onClick: onSourceClick });
   return {
     p: ({ children, ...props }) => <p {...props}>{decorate(children)}</p>,
     li: ({ children, ...props }) => <li {...props}>{decorate(children)}</li>,
@@ -283,7 +287,7 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
           <span className="inline-block h-4 w-1 animate-pulse bg-slate-400 align-middle dark:bg-slate-500" />
         )}
 
-        {/* 事实复核徽标 */}
+        {/* 事实复核：正文已划线，此处只列问题与建议改法（不自动改写） */}
         {!isUser && !isStreaming && message.factCheck && (
           <div
             className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
@@ -294,13 +298,28 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
           >
             {message.factCheck.status === 'revised' ? (
               <>
-                <span className="font-medium">已复核并修正</span>
+                <span className="font-medium">
+                  已复核：正文划线处待核对（未改写原文）
+                </span>
                 {message.factCheck.issues.length > 0 && (
-                  <ul className="mt-1 list-disc space-y-0.5 pl-4 opacity-90">
-                    {message.factCheck.issues.slice(0, 5).map((issue, i) => (
-                      <li key={i}>
-                        {issue.what}
-                        {issue.action ? ` → ${issue.action}` : ''}
+                  <ul className="mt-1.5 list-none space-y-2 pl-0">
+                    {message.factCheck.issues.slice(0, 8).map((issue, i) => (
+                      <li
+                        key={i}
+                        className="rounded-md border border-amber-200/70 bg-white/60 px-2 py-1.5 dark:border-amber-900/50 dark:bg-slate-950/30"
+                      >
+                        <p className="font-medium opacity-95">
+                          {i + 1}. {issue.what}
+                        </p>
+                        {issue.quote && (
+                          <p className="mt-0.5 text-[10px] opacity-80">
+                            划线原文：
+                            <span className="fact-check-mark ml-0.5">{issue.quote}</span>
+                          </p>
+                        )}
+                        {issue.action && (
+                          <p className="mt-0.5 opacity-90">建议：{issue.action}</p>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -320,8 +339,11 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
         {/* Action buttons */}
         {!isUser && !isStreaming && aligned.content && (
           <div className="mt-1.5 flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
-            <CopyButton text={aligned.content} />
-            <ExportPDFButton content={aligned.content} citations={aligned.citations} />
+            <CopyButton text={stripFactCheckMarks(aligned.content)} />
+            <ExportPDFButton
+              content={stripFactCheckMarks(aligned.content)}
+              citations={aligned.citations}
+            />
             {onRegenerate && (
               <button
                 type="button"
