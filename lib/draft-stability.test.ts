@@ -6,11 +6,7 @@ import {
   isDraftProsePreserved,
 } from './draft-stability';
 import { annotateFactCheckIssues, type FactCheckIssue } from './reply-fact-check';
-import {
-  pruneCitationsToReferenced,
-  sanitizeEvidenceMarkers,
-  trimCitationPoolToMaxReferenced,
-} from './citation-utils';
+import { pruneCitationsToReferenced, sanitizeEvidenceMarkers } from './citation-utils';
 import type { Citation } from './types';
 
 describe('draft stability through review annotation', () => {
@@ -79,8 +75,8 @@ describe('draft stability through review annotation', () => {
     assert.ok(pruned.content.includes('[参考文献 1]'));
     assert.deepEqual(pruned.refNumbers, [1, 9]);
 
-    const kept = trimCitationPoolToMaxReferenced(pruned.content, citations);
-    assert.equal(kept.length, 9);
-    assert.equal(kept[8].title, 'Paper 9');
+    // 结束流程应保留完整检索池，而不是按引用裁成「只剩用到的几条」
+    assert.equal(citations.length, 10);
+    assert.equal(citations[8].title, 'Paper 9');
   });
 });

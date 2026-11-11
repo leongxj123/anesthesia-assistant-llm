@@ -5,7 +5,6 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChatMessage as ChatMessageType, ChatMode, Citation } from '@/lib/types';
 import { normalizeMarkdownEmphasis } from '@/lib/markdown-normalize';
-import { extractCitedRefIndices, pruneCitationsToReferenced } from '@/lib/citation-utils';
 import { openMessagePrintView } from '@/lib/export-conversation';
 import {
   decorateSourceMarkerNodes,
@@ -167,27 +166,14 @@ function CitationItem({ citation, refNumber }: { citation: Citation; refNumber: 
   );
 }
 
-function CitationsSection({
-  citations,
-  content,
-}: {
-  citations: Citation[];
-  /** 按正文实际引用筛选附录，编号与正文 [参考文献 n] 一致 */
-  content?: string;
-}) {
+function CitationsSection({ citations }: { citations: Citation[] }) {
   const [open, setOpen] = useState(false);
 
-  const pruned = content
-    ? pruneCitationsToReferenced(content, citations)
-    : { citations, refNumbers: citations.map((_, i) => i + 1) };
-  const items = pruned.citations.map((c, i) => ({
-    c,
-    n: pruned.refNumbers[i] ?? i + 1,
-  }));
-  const totalCount = items.length;
-  const deepseekN = items.filter((x) => x.c.source === 'deepseek').length;
-  const pubmedN = items.filter((x) => x.c.source === 'pubmed').length;
-  const metasoN = items.filter((x) => x.c.source === 'metaso').length;
+  // 复核后保持完整检索池原样（1..n），不要按「正文是否引用」再裁一遍
+  const totalCount = citations.length;
+  const deepseekN = citations.filter((c) => c.source === 'deepseek').length;
+  const pubmedN = citations.filter((c) => c.source === 'pubmed').length;
+  const metasoN = citations.filter((c) => c.source === 'metaso').length;
   const parts: string[] = [];
   if (deepseekN) parts.push(`联网:${deepseekN}`);
   if (pubmedN) parts.push(`PubMed:${pubmedN}`);
@@ -211,8 +197,8 @@ function CitationsSection({
       </button>
       {open && (
         <ul className="mt-2 space-y-2">
-          {items.map(({ c, n }) => (
-            <CitationItem key={`${c.link || c.title}-${n}`} citation={c} refNumber={n} />
+          {citations.map((c, idx) => (
+            <CitationItem key={`${c.link || c.title}-${idx + 1}`} citation={c} refNumber={idx + 1} />
           ))}
         </ul>
       )}
@@ -225,22 +211,10 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
   const [sourcePreview, setSourcePreview] = useState<SourcePreviewState | null>(null);
   const isUser = message.role === 'user';
 
-  const aligned = useMemo(() => {
-    // 正文编号冻结：展示层不得 remap [参考文献 n]。附录按引用筛选，预览仍用完整池下标。
-    if (isUser || !message.citations?.length) {
-      return { content: message.content, citations: message.citations };
-    }
-    if (isStreaming) {
-      return { content: message.content, citations: message.citations };
-    }
-    const used = extractCitedRefIndices(message.content || '').filter(
-      (n) => n <= message.citations!.length
-    );
-    if (used.length === 0) {
-      return { content: message.content, citations: undefined };
-    }
-    return { content: message.content, citations: message.citations };
-  }, [isUser, isStreaming, message.content, message.citations]);
+  const aligned = useMemo(
+    () => ({ content: message.content, citations: message.citations }),
+    [message.content, message.citations]
+  );
 
   const mediaCitations = useMemo(() => {
     const fromMsg = message.mediaCitations || [];
@@ -423,7 +397,7 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
 
         {/* Citations — 仅正文实际引用 */}
         {!isUser && aligned.citations && aligned.citations.length > 0 && (
-          <CitationsSection citations={aligned.citations} content={aligned.content} />
+          <CitationsSection citations={aligned.citations} />
         )}
 
         {/* Action buttons */}

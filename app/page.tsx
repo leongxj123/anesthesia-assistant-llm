@@ -34,7 +34,6 @@ import {
   extractCitedRefIndices,
   formatNumberedCitations,
   sanitizeEvidenceMarkers,
-  trimCitationPoolToMaxReferenced,
 } from '@/lib/citation-utils';
 import { appendCitationsPreserveOrder } from '@/lib/citation-quality';
 import { groundCitationMarkers } from '@/lib/citation-grounding';
@@ -763,7 +762,10 @@ export default function Home() {
         setTimeout(() => setWorkflowVisible(false), 1400);
       };
 
-      /** 停止/结束时都要裁附录并旁路保留多媒体，避免半成品池挂在正文上 */
+      /**
+       * 结束时只旁路挂多媒体；不改正文、不裁/不重排参考文献。
+       * 以前「整理附录」正好撞上复核结束，看起来像复核改了文献列表。
+       */
       const citationPoolRef = { current: [] as Citation[] };
       const finalizeAssistantAppendix = () => {
         if (!stillOnThisConv() || !assistantMsgRef.current) return;
@@ -774,11 +776,8 @@ export default function Home() {
             ? citationPoolRef.current
             : cur.citations || [];
         if (pool.length === 0) return;
-        // 只清洗标记；禁止 prune 重排正文编号（否则复核结束「文献 9」会变成「文献 2」）
-        const cleaned = sanitizeEvidenceMarkers(cur.content || '', pool.length);
-        const keptPool = trimCitationPoolToMaxReferenced(cleaned, pool);
         const usedLinks = new Set(
-          extractCitedRefIndices(cleaned)
+          extractCitedRefIndices(cur.content || '')
             .filter((n) => n <= pool.length)
             .map((n) => (pool[n - 1]?.link || '').toLowerCase())
             .filter(Boolean)
@@ -791,8 +790,7 @@ export default function Home() {
         );
         patchAssistant({
           ...cur,
-          content: cleaned,
-          ...(keptPool.length > 0 ? { citations: keptPool } : { citations: undefined }),
+          ...(pool.length > 0 ? { citations: pool } : { citations: undefined }),
           ...(mediaCitations.length > 0
             ? { mediaCitations }
             : { mediaCitations: undefined }),
