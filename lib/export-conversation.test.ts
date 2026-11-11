@@ -21,9 +21,10 @@ describe('buildConversationMarkdown', () => {
           timestamp: 2,
           citations: [
             {
-              title: 'ACC/AHA guideline',
+              title: 'ACC/AHA guideline postpone elective surgery',
               link: 'https://example.com',
               source: 'pubmed',
+              snippet: '建议推迟择期手术 until optimization of cardiac status',
             },
           ],
         },
@@ -44,12 +45,18 @@ describe('buildConversationMarkdown', () => {
         {
           id: '2',
           role: 'assistant',
-          content: '充分准备[参考文献 3]；扩容[参考文献 12]',
+          content: '充分术前准备[参考文献 3]；容量扩容达标[参考文献 12]',
           timestamp: 2,
           citations: Array.from({ length: 12 }, (_, i) => ({
             title: `Paper-${i + 1}-title`,
             link: `https://ex.com/${i + 1}`,
             source: 'pubmed' as const,
+            snippet:
+              i + 1 === 3
+                ? '充分术前准备 preoperative preparation pheochromocytoma'
+                : i + 1 === 12
+                  ? '容量扩容达标 volume expansion daily intake'
+                  : `unrelated abstract ${i + 1}`,
           })),
         },
       ],
@@ -101,7 +108,14 @@ describe('buildMessagePrintHtml', () => {
   it('renders bold and citations', () => {
     const html = buildMessagePrintHtml({
       content: '**重要**：停药 **≥5天**[参考文献 1]',
-      citations: [{ title: 'Guide', link: 'https://ex.com', source: 'pubmed' }],
+      citations: [
+        {
+          title: 'Guide warfarin hold 5 days',
+          link: 'https://ex.com',
+          source: 'pubmed',
+          snippet: '停药至少5天 before elective surgery warfarin',
+        },
+      ],
     });
     assert.equal(html.includes('<strong>'), true);
     assert.equal(html.includes('参考文献'), true);

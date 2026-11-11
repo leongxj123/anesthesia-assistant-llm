@@ -20,9 +20,9 @@ const STEP_LABELS: Record<WorkflowStepId, string> = {
   planning: 'Tool规划',
   searching: 'Tool调用',
   filtering: '证据过滤',
-  generating: '增强生成',
+  generating: '写正文依据',
   gapsearch: '缺口补检索',
-  factcheck: '事实复核',
+  factcheck: '划线复核',
 };
 
 interface AgentWorkflowBarProps {
@@ -99,7 +99,7 @@ export default function AgentWorkflowBar({ steps, visible }: AgentWorkflowBarPro
 export function createInitialWorkflow(
   withLiterature: boolean,
   withFactCheck: boolean = true,
-  /** 复核前对无据主张再联网补检索（需联网开且开启复核） */
+  /** 对无据主张补检索后写回正文依据（需联网开且开启复核） */
   withGapSearch: boolean = false
 ): WorkflowStepState[] {
   const lit: WorkflowStepState[] = withLiterature

@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   applyFactCheckUnderlines,
+  buildEvidenceAlignMessages,
   buildFactCheckMessages,
   buildGapExtractMessages,
   buildGapSearchAgentInput,
+  parseEvidenceAlignResponse,
   parseFactCheckResponse,
   parseGapSearchResponse,
 } from './reply-fact-check';
@@ -112,5 +114,36 @@ describe('buildFactCheckMessages', () => {
     assert.ok(user.includes('[1]'));
     assert.ok(user.includes('补检索') || user.includes('补充'));
     assert.ok(String(msgs[0].content).includes('不改写') || String(msgs[0].content).includes('编号文献'));
+  });
+});
+
+describe('buildEvidenceAlignMessages', () => {
+  it('includes draft, cites, and gaps', () => {
+    const msgs = buildEvidenceAlignMessages({
+      draft: '扩容达标[来源: 证据不足/未核实]',
+      citations: [
+        {
+          title: 'Volume expansion in pheo',
+          link: 'https://ex.com/1',
+          source: 'pubmed',
+          snippet: 'volume expansion preoperative',
+        },
+      ],
+      gaps: [{ claim: '扩容达标', query: 'pheo volume expansion' }],
+    });
+    assert.equal(msgs[0].role, 'system');
+    const user = String(msgs[1].content);
+    assert.ok(user.includes('扩容达标'));
+    assert.ok(user.includes('[1]'));
+    assert.ok(user.includes('pheo volume'));
+  });
+});
+
+describe('parseEvidenceAlignResponse', () => {
+  it('returns markdown body and falls back when too short', () => {
+    const draft = 'A'.repeat(200);
+    assert.equal(parseEvidenceAlignResponse('短', draft), draft);
+    const ok = parseEvidenceAlignResponse('```md\n' + 'B'.repeat(120) + '\n```', draft);
+    assert.equal(ok, 'B'.repeat(120));
   });
 });

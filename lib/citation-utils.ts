@@ -12,7 +12,10 @@ export function formatNumberedCitations(citations: Citation[]): string {
             : c.source === 'metaso'
               ? '[秘塔学术]'
               : '';
-      const extra = c.snippet ? `\n摘要: ${c.snippet.slice(0, 280)}` : '';
+      const snip = (c.snippet || '').trim();
+      const extra = snip
+        ? `\n可核对摘录: ${snip.slice(0, 360)}`
+        : '\n可核对摘录: （无摘要——除非标题本身已写明该数字/结论，否则禁止引用本条）';
       return `[${i + 1}] ${srcTag} ${c.title}${c.journal ? ' · ' + c.journal : ''} - ${c.link || ''}${extra}`;
     })
     .join('\n');

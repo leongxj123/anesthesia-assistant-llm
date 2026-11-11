@@ -288,12 +288,11 @@ export default function SettingsPage() {
       <section className="mb-10">
         <h2 className="mb-1 text-lg font-semibold text-slate-700 dark:text-slate-200">回复前事实复核</h2>
         <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-          流式生成结束后：先扫描既非 Skill、也非已有文献的主张并
+          生成时就会按摘录挂依据。开启后额外：扫描无据主张并
           <span className="font-medium text-slate-600 dark:text-slate-300">联网补检索</span>
-          （需开启联网）；再按三源复核。有依据则不报问题；仍无据则在正文划线标注并给出改法建议，
-          <strong className="font-medium text-slate-600 dark:text-slate-300">不自动改写正文</strong>；
-          <span className="font-medium text-slate-600 dark:text-slate-300">不会另编「正确」数值</span>
-          。开启后每轮可能多 1～2 次 API / 检索。
+          ，随即把可核对引用写回正文；最后只做划线复核（给改法建议，
+          <strong className="font-medium text-slate-600 dark:text-slate-300">不再改正文</strong>
+          ）。开启后每轮可能多几次 API / 检索。
         </p>
         <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-4 dark:border-slate-700 dark:bg-slate-800">
           <div className="min-w-0">
@@ -332,9 +331,9 @@ export default function SettingsPage() {
           <li>- 会诊模式：结构化患者信息随会话隔离保存，切换对话不会串台</li>
           <li>- 附件可多选（有大小上限）；图片可单张删除；支持拖放上传</li>
           <li>- 「联网检索」可开关，并可调整秘塔 / PubMed / DeepSeek 权重</li>
-          <li>- 「回复前事实复核」默认开：生成后先缺口补检索，再核对数字/引用</li>
+          <li>- 「回复前事实复核」默认开：缺口补检索后先写回依据，复核只划线</li>
           <li>- 助手消息可「重新生成」；生成中可停止</li>
-          <li>- Agent：检索过滤 → 生成 →（可选）缺口补检索 → 事实复核</li>
+          <li>- Agent：检索过滤 → 写正文依据 →（可选）补检并写回依据 → 划线复核</li>
           <li>- 上方可为每套模型点「测试连接」验证 Key</li>
           <li>- 侧边栏「历史」可恢复对话；输出仅供临床参考</li>
         </ul>

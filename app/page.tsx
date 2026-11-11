@@ -35,13 +35,17 @@ import {
   pruneCitationsToReferenced,
   sanitizeEvidenceMarkers,
 } from '@/lib/citation-utils';
+import { groundCitationMarkers } from '@/lib/citation-grounding';
 import {
   applyFactCheckUnderlines,
+  buildEvidenceAlignMessages,
   buildFactCheckMessages,
   buildGapExtractMessages,
   buildGapSearchAgentInput,
+  parseEvidenceAlignResponse,
   parseFactCheckResponse,
   parseGapSearchResponse,
+  type EvidenceGap,
 } from '@/lib/reply-fact-check';
 import { buildApiMessages } from '@/lib/build-api-messages';
 import { runSearchAgent } from '@/lib/run-search-agent';
@@ -863,7 +867,7 @@ export default function Home() {
               if (hasCites) {
                 const n = literatureCitations.length;
                 parts.push(
-                  `[参考文献/联网结果]（仅允许引用编号 1–${n}，禁止编造超出范围的编号；一条关键结论通常用 1～2 个最相关编号）\n${formatNumberedCitations(literatureCitations)}`
+                  `[参考文献/联网结果]（仅允许引用编号 1–${n}。**硬规则**：只有主张中的关键数字/结论能在该条「可核对摘录」或标题里找到对应表述时，才可标 [参考文献 k]；对不上就不要挂编号，改用 Skill 或 [来源: 证据不足/未核实]。禁止把 Skill 内容硬挂文献。一条结论通常 0～2 个编号。）\n${formatNumberedCitations(literatureCitations)}`
                 );
                 // 有编号列表时才附摘要，并标明不可单独当编号引用，避免散文冒充证据
                 if (agentResult.metasoContent?.trim()) {
@@ -894,7 +898,7 @@ export default function Home() {
                   '依据必须三选一，禁止无来源的确定数字（防瞎编）：',
                   '（A）Skill/内置知识→[来源: Skill/内置知识（未核对最新版）]，检索未覆盖也可保留 Skill 内容；',
                   hasCites
-                    ? '（B）真正来自编号列表且与病情相关→[参考文献 k]（勿弱相关硬套、勿堆砌）；'
+                    ? '（B）主张能在该条可核对摘录/标题中对上→[参考文献 k]；摘录没有的数字禁止挂编号；'
                     : '（B）本轮无编号文献→禁止任何 [参考文献 k]；',
                   '（C）既非 Skill 也非检索→只能 [来源: 证据不足/未核实]，或写请核对说明书/指南；禁止标「专家经验」伪装权威，禁止伪装成 Skill/文献，禁止编造确定剂量。',
                   '剂量/评分/PPO 须有 A/B 依据或可复核计算；若 Skill 与检索冲突：写明「证据分歧」与采信理由，勿静默选边。',
@@ -994,7 +998,8 @@ export default function Home() {
             onDone: () => {
               if (!stillOnThisConv() || !assistantMsgRef.current) return;
               const raw = assistantMsgRef.current.content || '';
-              const cleaned = sanitizeEvidenceMarkers(raw, literatureCitations.length);
+              let cleaned = sanitizeEvidenceMarkers(raw, literatureCitations.length);
+              cleaned = groundCitationMarkers(cleaned, literatureCitations);
               // 先保留完整检索池编号，供后续补检索/事实复核对照；附录裁剪放到流程末尾
               patchAssistant({
                 ...assistantMsgRef.current,
@@ -1034,8 +1039,8 @@ export default function Home() {
           return;
         }
 
-        // 回复前：先对无据主张补检索，再复核（有文献优先引用，仍无据才降级）
-        const draft = assistantMsgRef.current.content || '';
+        // 回复前：无据主张先补检索 → 立刻按摘录把依据写进正文 → 复核只划线（不改正文）
+        let draft = assistantMsgRef.current.content || '';
         const canFactCheck =
           factCheckOn &&
           draft.trim().length > 0 &&
@@ -1057,6 +1062,7 @@ export default function Home() {
         };
 
         let didGapSearch = false;
+        let scannedGaps: EvidenceGap[] = [];
 
         if (canFactCheck && gapSearchOn) {
           setWorkflowVisible(true);
@@ -1085,6 +1091,7 @@ export default function Home() {
             if (gapRes.ok) {
               const gapData = (await gapRes.json()) as { content?: string };
               const { queries, gaps } = parseGapSearchResponse(gapData.content || '');
+              scannedGaps = gaps;
               if (queries.length > 0) {
                 setWorkflowSteps((prev) =>
                   setWorkflowStep(prev, 'gapsearch', 'active', `补检索 ${queries.length} 条`)
@@ -1154,15 +1161,70 @@ export default function Home() {
           setWorkflowSteps((prev) => setWorkflowStep(prev, 'gapsearch', 'skipped'));
         }
 
+        // 补检完成后立刻写依据进正文（不把改正文拖到复核）
+        if (canFactCheck && didGapSearch && stillOnThisConv() && assistantMsgRef.current) {
+          setWorkflowVisible(true);
+          setWorkflowSteps((prev) =>
+            setWorkflowStep(prev, 'generating', 'active', '按摘录写入依据')
+          );
+          try {
+            const alignRes = await fetch('/api/fact-check', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(
+                buildVerifyBody(
+                  buildEvidenceAlignMessages({
+                    draft,
+                    citations: literatureCitations,
+                    patientInfo: patientInfoText || undefined,
+                    gaps: scannedGaps,
+                  })
+                )
+              ),
+              signal,
+            });
+
+            if (signal.aborted) {
+              markStopped();
+              return;
+            }
+
+            if (alignRes.ok) {
+              const alignData = (await alignRes.json()) as { content?: string };
+              const aligned = parseEvidenceAlignResponse(alignData.content || '', draft);
+              let cleaned = sanitizeEvidenceMarkers(aligned, literatureCitations.length);
+              cleaned = groundCitationMarkers(cleaned, literatureCitations);
+              draft = cleaned;
+              patchAssistant({
+                ...assistantMsgRef.current,
+                content: cleaned,
+                ...(literatureCitations.length > 0 ? { citations: literatureCitations } : {}),
+              });
+              setWorkflowSteps((prev) =>
+                setWorkflowStep(prev, 'generating', 'done', '依据已写入正文')
+              );
+            } else {
+              console.warn('[EvidenceAlign]', alignRes.status);
+              setWorkflowSteps((prev) =>
+                setWorkflowStep(prev, 'generating', 'done', '依据对齐跳过')
+              );
+            }
+          } catch (alignErr) {
+            if (alignErr instanceof Error && alignErr.name === 'AbortError') {
+              markStopped();
+              return;
+            }
+            console.warn('[EvidenceAlign]', alignErr);
+            setWorkflowSteps((prev) =>
+              setWorkflowStep(prev, 'generating', 'done', '依据对齐跳过')
+            );
+          }
+        }
+
         if (canFactCheck) {
           setWorkflowVisible(true);
           setWorkflowSteps((prev) =>
-            setWorkflowStep(
-              prev,
-              'factcheck',
-              'active',
-              didGapSearch ? '对照补检文献' : '数字与引用'
-            )
+            setWorkflowStep(prev, 'factcheck', 'active', '划线标注待核处')
           );
           try {
             const fcRes = await fetch('/api/fact-check', {
@@ -1189,9 +1251,10 @@ export default function Home() {
 
             if (fcRes.ok) {
               const fcData = (await fcRes.json()) as { content?: string; error?: string };
-              // 复核只标注问题，不改写正文
+              // 复核只标注问题，不改写正文（依据已在生成/对齐阶段写入）
               const parsed = parseFactCheckResponse(fcData.content || '', draft);
-              const cleaned = sanitizeEvidenceMarkers(draft, literatureCitations.length);
+              let cleaned = sanitizeEvidenceMarkers(draft, literatureCitations.length);
+              cleaned = groundCitationMarkers(cleaned, literatureCitations);
               const annotated = applyFactCheckUnderlines(cleaned, parsed.issues);
               patchAssistant({
                 ...assistantMsgRef.current,
@@ -1237,7 +1300,8 @@ export default function Home() {
           const pool =
             literatureCitations.length > 0 ? literatureCitations : cur.citations || [];
           if (pool.length > 0) {
-            const cleaned = sanitizeEvidenceMarkers(cur.content || '', pool.length);
+            let cleaned = sanitizeEvidenceMarkers(cur.content || '', pool.length);
+            cleaned = groundCitationMarkers(cleaned, pool);
             const pruned = pruneCitationsToReferenced(cleaned, pool);
             patchAssistant({
               ...cur,

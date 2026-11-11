@@ -167,6 +167,73 @@ export function buildGapSearchAgentInput(options: {
   return lines.join('\n');
 }
 
+/** 补检索后：把可核对依据写进正文（在事实复核之前完成，不把改正文留给复核） */
+export const EVIDENCE_ALIGN_SYSTEM = `你是麻醉科会诊意见的「依据对齐写手」。
+
+任务：在保留原有临床结构与建议的前提下，把依据写进正文。用户必须能在对应文献的「可核对摘录/标题」里找到主张中的关键数字或明确表述。
+
+硬规则：
+1. 只输出完整会诊正文（Markdown），不要 JSON，不要前言后语或过程说明。
+2. 不要大幅改写临床路径；优先改「依据」层与来源标记。
+3. \`[参考文献 k]\` 仅当主张能在该条可核对摘录或标题中对上；对不上禁止挂编号。
+4. Skill/常规路径标 \`[来源: Skill/内置知识（未核对最新版）]\`。
+5. 既非 Skill 也非摘录支撑的确定数字 → \`[来源: 证据不足/未核实]\` 或写「请核对说明书/指南」。
+6. 禁止编造文献、剂量、指南年份；禁止标「专家经验」。
+7. 一条结论通常 0～2 个编号；k 必须在本轮编号列表内。`;
+
+export function buildEvidenceAlignMessages(options: {
+  draft: string;
+  citations: Citation[];
+  patientInfo?: string;
+  gaps?: EvidenceGap[];
+}): ApiMessage[] {
+  const { draft, citations, patientInfo, gaps = [] } = options;
+  const parts: string[] = [];
+  parts.push(
+    [
+      '[任务] 已对草稿中的无据主张做过补充联网检索。',
+      '请把能核对的主张挂上 [参考文献 k]；摘录对不上的不要硬挂；',
+      'Skill 标 Skill；仍无据的确定数字降为「证据不足/未核实」。',
+      '输出完整正文。',
+    ].join('')
+  );
+  if (patientInfo?.trim()) {
+    parts.push(`[患者信息]\n${patientInfo.trim().slice(0, 1500)}`);
+  }
+  if (gaps.length > 0) {
+    parts.push(
+      `[本轮曾扫描的缺口主张]\n${gaps
+        .map((g, i) => `${i + 1}. ${g.claim}${g.query ? `（检索：${g.query}）` : ''}`)
+        .join('\n')}`
+    );
+  }
+  if (citations.length > 0) {
+    parts.push(
+      `[可核对的编号文献]（仅允许引用 1–${citations.length}）\n${formatNumberedCitations(citations)}`
+    );
+  } else {
+    parts.push('[可核对的编号文献]\n（无。禁止任何 [参考文献 k]。）');
+  }
+  parts.push(`[待对齐草稿]\n${draft.slice(0, 12000)}`);
+  parts.push('请输出依据已对齐的完整正文（仅 Markdown 正文）。');
+  return [
+    { role: 'system', content: EVIDENCE_ALIGN_SYSTEM },
+    { role: 'user', content: parts.join('\n\n') },
+  ];
+}
+
+/** 解析依据对齐写手的全文输出；过短或空则回退草稿 */
+export function parseEvidenceAlignResponse(raw: string, fallback: string): string {
+  if (!raw?.trim()) return fallback;
+  let text = raw.trim();
+  const fenced = text.match(/```(?:markdown|md)?\s*([\s\S]*?)```/i);
+  if (fenced) text = fenced[1].trim();
+  // 去掉偶发的「好的，以下是…」前言
+  text = text.replace(/^(?:好的[，,]?|以下是|修订后的?(?:正文|会诊意见)[：:]?\s*)+/i, '').trim();
+  if (text.length < Math.min(80, Math.floor(fallback.length * 0.35))) return fallback;
+  return text;
+}
+
 export function buildFactCheckMessages(options: {
   draft: string;
   patientInfo?: string;
@@ -183,9 +250,9 @@ export function buildFactCheckMessages(options: {
       '[依据三选一 · 只审阅不改写]',
       'A 患者信息 / B 编号文献 / C Skill内置知识。',
       didGapSearch
-        ? '本轮已对无据主张做过补充联网检索：若 B 已能支撑则不要列为问题；仍无据才写入 issues。'
+        ? '本轮已补检索并把可核对依据写进正文：若 B 已能支撑则不要列为问题；仍无据才写入 issues。'
         : '已正确标注的 Skill 内容不要列为问题。',
-      '禁止输出改写后的全文；对问题片段给出 quote + what + action 建议即可。',
+      '禁止输出改写后的全文（依据应已在生成/对齐阶段写好）；只给 quote + what + action。',
     ].join('')
   );
 
