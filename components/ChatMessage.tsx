@@ -6,6 +6,22 @@ import remarkGfm from 'remark-gfm';
 import { ChatMessage as ChatMessageType, ChatMode, Citation } from '@/lib/types';
 import { normalizeMarkdownEmphasis } from '@/lib/markdown-normalize';
 import { openMessagePrintView } from '@/lib/export-conversation';
+import { decorateSourceMarkerNodes } from '@/lib/source-markers';
+import type { Components } from 'react-markdown';
+
+const markdownComponents: Components = {
+  p: ({ children, ...props }) => <p {...props}>{decorateSourceMarkerNodes(children)}</p>,
+  li: ({ children, ...props }) => <li {...props}>{decorateSourceMarkerNodes(children)}</li>,
+  td: ({ children, ...props }) => <td {...props}>{decorateSourceMarkerNodes(children)}</td>,
+  th: ({ children, ...props }) => <th {...props}>{decorateSourceMarkerNodes(children)}</th>,
+  blockquote: ({ children, ...props }) => (
+    <blockquote {...props}>{decorateSourceMarkerNodes(children)}</blockquote>
+  ),
+  h1: ({ children, ...props }) => <h1 {...props}>{decorateSourceMarkerNodes(children)}</h1>,
+  h2: ({ children, ...props }) => <h2 {...props}>{decorateSourceMarkerNodes(children)}</h2>,
+  h3: ({ children, ...props }) => <h3 {...props}>{decorateSourceMarkerNodes(children)}</h3>,
+  h4: ({ children, ...props }) => <h4 {...props}>{decorateSourceMarkerNodes(children)}</h4>,
+};
 
 const CONSULTATION_DISCLAIMER = '\n\n---\n\n> **免责声明**: 以上内容由AI辅助生成，仅供临床参考，不构成诊疗建议。所有临床决策须由具有执业资格的麻醉科医师根据患者实际情况做出。AI生成内容可能存在不准确之处，请结合最新指南和临床经验审慎判断。';
 
@@ -260,7 +276,10 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
 
         {/* Message content */}
         <div className="chat-markdown">
-          <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>
+          <ReactMarkdown
+            remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+            components={markdownComponents}
+          >
             {normalizeMarkdownEmphasis(
               message.content +
                 (!isUser &&

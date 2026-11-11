@@ -212,6 +212,16 @@ body {
 .badge-pubmed { background: #dbeafe; color: #1d4ed8; }
 .badge-metaso { background: #f3e8ff; color: #7c3aed; }
 .badge-deepseek { background: #d1fae5; color: #047857; }
+.src-badge {
+  display: inline-flex; align-items: center; vertical-align: middle;
+  margin: 0 2px; padding: 1px 6px; border-radius: 4px; border: 1px solid transparent;
+  font-size: 10px; font-weight: 600; line-height: 1.2; white-space: nowrap;
+}
+.src-badge-ref { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.src-badge-skill { background: #eef2ff; color: #4338ca; border-color: #c7d2fe; }
+.src-badge-expert { background: #fffbeb; color: #92400e; border-color: #fde68a; }
+.src-badge-guide { background: #f0fdfa; color: #0f766e; border-color: #99f6e4; }
+.src-badge-other { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
 .doc-footer {
   margin-top: 2rem; padding-top: 0.75rem; border-top: 1px solid #e2e8f0;
   text-align: center; color: #94a3b8; font-size: 11px;

@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  classifySourceMarker,
+  decorateSourceMarkersHtml,
+} from './source-markers';
+
+describe('classifySourceMarker', () => {
+  it('classifies literature refs', () => {
+    const info = classifySourceMarker('[参考文献 10]');
+    assert.equal(info.kind, 'ref');
+    assert.equal(info.label, '文献 10');
+  });
+
+  it('classifies skill source', () => {
+    const info = classifySourceMarker('[来源: Skill/内置知识（未核对最新版）]');
+    assert.equal(info.kind, 'skill');
+    assert.equal(info.label, 'Skill 内置');
+  });
+
+  it('classifies expert source', () => {
+    const info = classifySourceMarker('[来源: 专家经验]');
+    assert.equal(info.kind, 'expert');
+    assert.equal(info.label, '专家经验');
+  });
+});
+
+describe('decorateSourceMarkersHtml', () => {
+  it('wraps markers as badges', () => {
+    const html = decorateSourceMarkersHtml(
+      '<p>监测 [参考文献 9] 与 [来源: Skill/内置知识（未核对最新版）]</p>'
+    );
+    assert.ok(html.includes('src-badge-ref'));
+    assert.ok(html.includes('>文献 9</span>'));
+    assert.ok(html.includes('src-badge-skill'));
+    assert.ok(html.includes('>Skill 内置</span>'));
+    assert.equal(/>\[参考文献 9\]</.test(html), false);
+  });
+});

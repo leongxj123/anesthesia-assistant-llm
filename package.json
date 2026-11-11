@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx --test lib/history.test.ts lib/agent-tools.test.ts lib/build-api-messages.test.ts lib/sensitive-filter.test.ts lib/markdown-normalize.test.ts lib/export-conversation.test.ts lib/query-intent.test.ts lib/citation-utils.test.ts lib/relevance-filter.test.ts lib/citation-quality.test.ts lib/ocr-sanitize.test.ts lib/source-weights.test.ts lib/reply-fact-check.test.ts",
+    "test": "tsx --test lib/history.test.ts lib/agent-tools.test.ts lib/build-api-messages.test.ts lib/sensitive-filter.test.ts lib/markdown-normalize.test.ts lib/export-conversation.test.ts lib/query-intent.test.ts lib/citation-utils.test.ts lib/relevance-filter.test.ts lib/citation-quality.test.ts lib/ocr-sanitize.test.ts lib/source-weights.test.ts lib/reply-fact-check.test.ts lib/source-markers.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
