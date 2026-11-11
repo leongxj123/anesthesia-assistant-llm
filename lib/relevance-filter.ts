@@ -1,5 +1,11 @@
-import { Citation } from './types';
+import { Citation, SourceWeights } from './types';
 import { dedupeCitationsByUrl, isJunkCitation } from './citation-quality';
+import {
+  DEFAULT_SOURCE_WEIGHTS,
+  SOURCE_WEIGHT_TIE_EPS,
+  normalizeSourceWeights,
+  sourceWeightOf,
+} from './source-weights';
 
 /**
  * Medical term mapping: Chinese terms → related Chinese & English keywords
@@ -177,17 +183,21 @@ function scoreCitation(citation: Citation, queryTerms: string[]): number {
 
 /**
  * Filter citations to keep only relevant ones.
+ * 相关度接近时按来源权重决胜（默认秘塔 > PubMed > DeepSeek，可传入自定义权重）。
  */
 export function filterRelevantCitations(
   citations: Citation[],
   userInput: string,
-  maxCount: number = 10
+  maxCount: number = 10,
+  sourceWeights?: Partial<SourceWeights> | null
 ): Citation[] {
+  const weights = normalizeSourceWeights(sourceWeights ?? DEFAULT_SOURCE_WEIGHTS);
   const queryTerms = extractQueryTerms(userInput);
   const cleaned = dedupeCitationsByUrl(citations.filter((c) => !isJunkCitation(c)));
 
+  // 抽不出检索词时无法做相关度门控：fail-closed，避免弱相关文献冒充「已引用」
   if (queryTerms.length === 0) {
-    return cleaned.slice(0, maxCount);
+    return [];
   }
 
   const scored = cleaned
@@ -195,11 +205,16 @@ export function filterRelevantCitations(
     .map((c) => ({
       citation: c,
       score: scoreCitation(c, queryTerms),
+      weight: sourceWeightOf(c.source, weights),
     }));
 
   // 至少要有一定特异命中；纯泛化词命中会被挡掉
   const relevant = scored.filter((s) => s.score >= 1.5);
-  relevant.sort((a, b) => b.score - a.score);
+  relevant.sort((a, b) => {
+    const diff = b.score - a.score;
+    if (Math.abs(diff) > SOURCE_WEIGHT_TIE_EPS) return diff;
+    return b.weight - a.weight;
+  });
 
   return relevant.slice(0, maxCount).map((s) => s.citation);
 }

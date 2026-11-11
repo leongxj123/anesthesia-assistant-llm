@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   activeProviderId: 'deepseek-chat',
   patientInfo: '',
   metasoApiKey: '',
+  replyFactCheckEnabled: true,
 };
 
 let cachedRaw: string | null | undefined;
@@ -26,6 +27,7 @@ export function createDefaultSettings(): AppSettings {
     activeProviderId: 'deepseek-chat',
     patientInfo: '',
     metasoApiKey: '',
+    replyFactCheckEnabled: true,
   };
 }
 
@@ -56,6 +58,8 @@ function normalizeSettings(parsed: unknown): AppSettings {
     activeProviderId,
     patientInfo: typeof raw.patientInfo === 'string' ? raw.patientInfo : '',
     metasoApiKey: typeof raw.metasoApiKey === 'string' ? raw.metasoApiKey : '',
+    // 缺省 true：医疗场景默认开启；仅显式 false 时关闭
+    replyFactCheckEnabled: raw.replyFactCheckEnabled === false ? false : true,
   };
 }
 

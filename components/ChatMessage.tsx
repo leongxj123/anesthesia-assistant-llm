@@ -14,6 +14,8 @@ interface ChatMessageProps {
   isStreaming: boolean;
   mode?: ChatMode;
   onEdit?: (msgId: string) => void;
+  /** 重新生成该条助手回复（会截断其后内容并以对应用户消息重发） */
+  onRegenerate?: (assistantMsgId: string) => void;
 }
 
 function CopyButton({ text }: { text: string }) {
@@ -203,7 +205,7 @@ function CitationsSection({ citations }: { citations: Citation[] }) {
   );
 }
 
-export default function ChatMessage({ message, isStreaming, mode, onEdit }: ChatMessageProps) {
+export default function ChatMessage({ message, isStreaming, mode, onEdit, onRegenerate }: ChatMessageProps) {
   const [reasoningOpen, setReasoningOpen] = useState(false);
   const isUser = message.role === 'user';
 
@@ -278,6 +280,35 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit }: Chat
           <span className="inline-block h-4 w-1 animate-pulse bg-slate-400 align-middle dark:bg-slate-500" />
         )}
 
+        {/* 事实复核徽标 */}
+        {!isUser && !isStreaming && message.factCheck && (
+          <div
+            className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
+              message.factCheck.status === 'revised'
+                ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+            }`}
+          >
+            {message.factCheck.status === 'revised' ? (
+              <>
+                <span className="font-medium">已复核并修正</span>
+                {message.factCheck.issues.length > 0 && (
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 opacity-90">
+                    {message.factCheck.issues.slice(0, 5).map((issue, i) => (
+                      <li key={i}>
+                        {issue.what}
+                        {issue.action ? ` → ${issue.action}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            ) : (
+              <span className="font-medium">已复核：数字与引用未见明显无据项</span>
+            )}
+          </div>
+        )}
+
         {/* Citations */}
         {!isUser && message.citations && message.citations.length > 0 && (
           <CitationsSection citations={message.citations} />
@@ -288,6 +319,22 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit }: Chat
           <div className="mt-1.5 flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
             <CopyButton text={message.content} />
             <ExportPDFButton content={message.content} citations={message.citations} />
+            {onRegenerate && (
+              <button
+                type="button"
+                onClick={() => onRegenerate(message.id)}
+                className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-600 dark:hover:text-slate-300"
+                title="重新生成"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5">
+                  <path
+                    fillRule="evenodd"
+                    d="M13.836 2.477a.75.75 0 0 1 .026 1.06l-1.54 1.626a6.5 6.5 0 1 1-1.07-1.07l1.626-1.54a.75.75 0 0 1 1.06-.026ZM8 3.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Z"
+                    clipRule="evenodd"
+                  />
+                </svg>
+              </button>
+            )}
           </div>
         )}
       </div>

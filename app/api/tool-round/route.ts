@@ -19,17 +19,17 @@ export async function POST(req: Request) {
     if (!Array.isArray(messages) || messages.length === 0) {
       return Response.json({ error: '缺少 messages' }, { status: 400 });
     }
-    if (!Array.isArray(tools) || tools.length === 0) {
-      return Response.json({ error: '缺少 tools' }, { status: 400 });
-    }
 
     const payload: Record<string, unknown> = {
       model,
       messages,
-      tools,
       stream: false,
       temperature: typeof body.temperature === 'number' ? body.temperature : 0.2,
     };
+    // 允许无 tools：用于末轮强制收束小结（不再 function calling）
+    if (Array.isArray(tools) && tools.length > 0) {
+      payload.tools = tools;
+    }
 
     const upstream = await fetch(apiUrl, {
       method: 'POST',

@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react';
 import { LiteratureConfig, LiteratureSource } from '@/lib/types';
+import { DEFAULT_SOURCE_WEIGHTS, normalizeSourceWeights } from '@/lib/source-weights';
 
 interface LiteratureSelectorProps {
   config: LiteratureConfig;
@@ -9,12 +10,6 @@ interface LiteratureSelectorProps {
 }
 
 const SOURCE_INFO: Record<LiteratureSource, { label: string; desc: string; color: string; bgColor: string }> = {
-  deepseek: {
-    label: 'DeepSeek 联网',
-    desc: '官方网页搜索，指南/新闻时效',
-    color: 'text-emerald-700 dark:text-emerald-300',
-    bgColor: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-900/30 dark:border-emerald-700',
-  },
   metaso: {
     label: '秘塔学术',
     desc: '中文医学文献，指南解读',
@@ -27,13 +22,21 @@ const SOURCE_INFO: Record<LiteratureSource, { label: string; desc: string; color
     color: 'text-blue-700 dark:text-blue-300',
     bgColor: 'bg-blue-50 border-blue-200 dark:bg-blue-900/30 dark:border-blue-700',
   },
+  deepseek: {
+    label: 'DeepSeek 联网',
+    desc: '官方网页搜索，指南/新闻时效',
+    color: 'text-emerald-700 dark:text-emerald-300',
+    bgColor: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-900/30 dark:border-emerald-700',
+  },
 };
 
-const SOURCE_ORDER: LiteratureSource[] = ['deepseek', 'metaso', 'pubmed'];
+/** 面板展示顺序：默认权重从高到低 */
+const SOURCE_ORDER: LiteratureSource[] = ['metaso', 'pubmed', 'deepseek'];
 
 export default function LiteratureSelector({ config, onChange }: LiteratureSelectorProps) {
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
+  const weights = normalizeSourceWeights(config.sourceWeights);
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -46,7 +49,8 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
   }, [open]);
 
   const isEnabled = config.enabled;
-  const activeSources = config.sources.length > 0 ? config.sources : (['deepseek', 'metaso', 'pubmed'] as LiteratureSource[]);
+  const activeSources =
+    config.sources.length > 0 ? config.sources : (['deepseek', 'metaso', 'pubmed'] as LiteratureSource[]);
 
   const toggleSource = (src: LiteratureSource) => {
     const current = new Set(config.sources);
@@ -56,11 +60,22 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
     } else {
       current.add(src);
     }
-    onChange({ ...config, sources: Array.from(current) as LiteratureSource[] });
+    onChange({ ...config, sources: Array.from(current) as LiteratureSource[], sourceWeights: weights });
   };
 
   const toggleEnabled = () => {
-    onChange({ ...config, enabled: !config.enabled });
+    onChange({ ...config, enabled: !config.enabled, sourceWeights: weights });
+  };
+
+  const setWeight = (src: LiteratureSource, value: number) => {
+    onChange({
+      ...config,
+      sourceWeights: normalizeSourceWeights({ ...weights, [src]: value }),
+    });
+  };
+
+  const resetWeights = () => {
+    onChange({ ...config, sourceWeights: { ...DEFAULT_SOURCE_WEIGHTS } });
   };
 
   const summaryLabel = isEnabled
@@ -72,13 +87,14 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
   return (
     <div ref={panelRef} className="relative">
       <button
+        type="button"
         onClick={() => setOpen((v) => !v)}
         className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
           isEnabled
             ? 'bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-900/40 dark:text-blue-300 dark:hover:bg-blue-900/60'
             : 'bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-slate-700'
         }`}
-        title="联网检索（可开关）"
+        title="联网检索（可开关、可调来源权重）"
       >
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5">
           <path fillRule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM2.5 8a5.5 5.5 0 1 1 11 0 5.5 5.5 0 0 1-11 0Z" clipRule="evenodd" />
@@ -91,10 +107,11 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-1.5 w-[calc(100vw-2rem)] max-w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-lg dark:border-slate-700 dark:bg-slate-900 sm:w-72">
+        <div className="absolute right-0 top-full z-50 mt-1.5 w-[calc(100vw-2rem)] max-w-80 rounded-xl border border-slate-200 bg-white p-3 shadow-lg dark:border-slate-700 dark:bg-slate-900 sm:w-80">
           <div className="mb-3 flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">联网检索</span>
             <button
+              type="button"
               onClick={toggleEnabled}
               className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
                 isEnabled ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-600'
@@ -110,36 +127,70 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
           </div>
 
           <p className="mb-2 text-[10px] text-slate-500 dark:text-slate-400">
-            默认开启。关闭后仅基于对话上下文与专科 Skill 回答，适合多轮追问；开启后本轮会先检索再生成。切入会诊模式时会自动打开。
+            默认开启；同轮多源并发检索。相关度接近时按下方权重决胜（默认秘塔优先于 PubMed、DeepSeek）。
           </p>
 
           <div className={`space-y-2 ${!isEnabled ? 'pointer-events-none opacity-45' : ''}`}>
-            <p className="text-[10px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              选择检索源
-            </p>
+            <div className="flex items-center justify-between">
+              <p className="text-[10px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                检索源与权重 (1–10)
+              </p>
+              <button
+                type="button"
+                onClick={resetWeights}
+                className="text-[10px] font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400"
+              >
+                恢复默认权重
+              </button>
+            </div>
             {SOURCE_ORDER.map((src) => {
               const info = SOURCE_INFO[src];
               const checked = activeSources.includes(src);
               return (
-                <label
+                <div
                   key={src}
-                  className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition-colors ${
+                  className={`rounded-lg border p-2.5 transition-colors ${
                     checked ? info.bgColor : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800'
                   }`}
                 >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleSource(src)}
-                    className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className={`text-xs font-semibold ${checked ? info.color : 'text-slate-600 dark:text-slate-300'}`}>
-                      {info.label}
+                  <label className="flex cursor-pointer items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleSource(src)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className={`text-xs font-semibold ${checked ? info.color : 'text-slate-600 dark:text-slate-300'}`}>
+                        {info.label}
+                      </div>
+                      <div className="text-[10px] text-slate-400 dark:text-slate-500">{info.desc}</div>
                     </div>
-                    <div className="text-[10px] text-slate-400 dark:text-slate-500">{info.desc}</div>
+                  </label>
+                  <div className="mt-2 flex items-center gap-2 pl-6">
+                    <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">权重</span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={10}
+                      step={1}
+                      value={weights[src]}
+                      disabled={!isEnabled}
+                      onChange={(e) => setWeight(src, Number(e.target.value))}
+                      className="h-1.5 flex-1 cursor-pointer accent-blue-600"
+                      aria-label={`${info.label}权重`}
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={weights[src]}
+                      disabled={!isEnabled}
+                      onChange={(e) => setWeight(src, Number(e.target.value))}
+                      className="w-11 rounded border border-slate-200 bg-white px-1 py-0.5 text-center text-[11px] text-slate-700 outline-none focus:border-blue-400 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+                    />
                   </div>
-                </label>
+                </div>
               );
             })}
           </div>

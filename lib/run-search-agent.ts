@@ -124,8 +124,11 @@ export async function runSearchAgent(options: {
       tool_calls: toolCalls,
     });
 
-    for (const call of toolCalls) {
-      const result = await executeToolCall(call, executor);
+    // 同轮多工具并发请求，按原始 tool_calls 顺序回写，缩短总等待
+    const results = await Promise.all(toolCalls.map((call) => executeToolCall(call, executor)));
+    for (let i = 0; i < toolCalls.length; i++) {
+      const call = toolCalls[i];
+      const result = results[i];
       toolTrace.push(result.trace);
       onTrace?.(result.trace);
       pushCitation(result.citations);
@@ -137,6 +140,53 @@ export async function runSearchAgent(options: {
         tool_call_id: call.id,
         content: result.content,
       });
+    }
+  }
+
+  // 打满轮次仍无文字小结时，强制无工具收束一轮，避免空 summary
+  if (!agentSummary.trim() && (citations.length > 0 || toolTrace.length > 0 || metasoContent)) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const wrapMessages = [
+      ...messages,
+      {
+        role: 'user',
+        content:
+          '请根据已收集的工具结果，用中文输出：3–6 条「麻醉核心关注点」+ 检索小结（若有证据冲突须单列）。不要再调用任何工具。',
+      },
+    ];
+    const wrapBody: Record<string, unknown> = {
+      messages: wrapMessages,
+      temperature: 0.2,
+    };
+    if (provider?.apiUrl) wrapBody.apiUrl = provider.apiUrl;
+    if (provider?.apiKey) wrapBody.apiKey = provider.apiKey;
+    if (provider?.model) {
+      const m = provider.model.toLowerCase();
+      wrapBody.model = m.includes('reasoner') || m.includes('flash') ? 'deepseek-chat' : provider.model;
+    }
+
+    try {
+      const wrapRes = await fetch('/api/tool-round', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(wrapBody),
+        signal,
+      });
+      if (wrapRes.ok) {
+        const wrapData = await wrapRes.json();
+        const wrapMsg = wrapData.message as AssistantToolMessage | null;
+        const text = String(wrapMsg?.content || '').trim();
+        if (text) agentSummary = text;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
+      // 收束失败不阻断主流程
+    }
+
+    if (!agentSummary.trim()) {
+      agentSummary = `已完成 ${toolTrace.length} 次工具调用，汇总 ${citations.length} 条候选文献；请结合过滤后的引用生成意见。`;
     }
   }
 

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import ChatMessage from '@/components/ChatMessage';
 import ChatInput from '@/components/ChatInput';
 import ModeToggle from '@/components/ModeToggle';
+import BrandMark from '@/components/BrandMark';
 import LiteratureSelector from '@/components/LiteratureSelector';
 import Sidebar from '@/components/Sidebar';
 import AgentWorkflowBar, {
@@ -18,9 +19,9 @@ import PatientForm, {
   type PatientFormData,
 } from '@/components/PatientForm';
 import { ChatMessage as ChatMessageType, ChatMode, Citation, Conversation, LiteratureConfig, MessageImage } from '@/lib/types';
-import { loadSettings, saveSettings, getActiveProvider } from '@/lib/settings';
+import { loadSettings, getActiveProvider } from '@/lib/settings';
 import { buildConsultationSystemPrompt } from '@/lib/skill-content';
-import { FREE_CHAT_SYSTEM_PROMPT, VISION_MODEL, isVisionModel } from '@/lib/constants';
+import { buildFreeChatSystemPrompt, VISION_MODEL, isVisionModel } from '@/lib/constants';
 import { parseSSEStream } from '@/lib/stream-parser';
 import { detectSensitiveWord } from '@/lib/sensitive-filter';
 import { filterRelevantCitations } from '@/lib/relevance-filter';
@@ -30,7 +31,8 @@ import {
   buildSkipLitFollowUpNote,
   shouldSkipLiteratureSearch,
 } from '@/lib/query-intent';
-import { formatNumberedCitations, sanitizeCitationMarkers } from '@/lib/citation-utils';
+import { formatNumberedCitations, sanitizeEvidenceMarkers } from '@/lib/citation-utils';
+import { buildFactCheckMessages, parseFactCheckResponse } from '@/lib/reply-fact-check';
 import { buildApiMessages } from '@/lib/build-api-messages';
 import { runSearchAgent } from '@/lib/run-search-agent';
 import {
@@ -52,12 +54,14 @@ import {
   downloadTextFile,
   openConversationPrintView,
 } from '@/lib/export-conversation';
+import { DEFAULT_SOURCE_WEIGHTS, normalizeSourceWeights } from '@/lib/source-weights';
 
 const HISTORY_HINT_KEY = 'anesthesia-history-hint-seen';
 
 const DEFAULT_LIT_CONFIG: LiteratureConfig = {
   enabled: true,
   sources: ['deepseek', 'metaso', 'pubmed'],
+  sourceWeights: { ...DEFAULT_SOURCE_WEIGHTS },
 };
 
 // --- Welcome Card ---
@@ -81,15 +85,14 @@ function WelcomeCard({
   return (
     <div className="flex flex-1 items-center justify-center overflow-y-auto px-4 py-6">
       <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm dark:border-slate-700 dark:bg-slate-900 sm:p-8">
-        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-blue-50 dark:bg-blue-900/30">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-8 w-8 text-blue-600 dark:text-blue-400">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-            <path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
-          </svg>
+        <div className="mx-auto mb-4">
+          <BrandMark className="mx-auto h-14 w-14 rounded-2xl" iconClassName="h-7 w-7" />
         </div>
         <h2 className="mb-2 text-xl font-semibold text-slate-800 dark:text-slate-100">麻醉科会诊助手</h2>
         <p className="mb-4 text-sm leading-relaxed text-slate-500 dark:text-slate-400">
-          Skill 约束 + Tool Calls Agent + 三源文献检索（DeepSeek / 秘塔 / PubMed）<br />
+          Skill 约束 + Tool Calls Agent + 三源文献检索（DeepSeek / 秘塔 / PubMed）
+          <br className="hidden sm:inline" />
+          <span className="sm:hidden"> </span>
           输入患者信息 / 上传 PDF·图片，或一键试用脱敏样例
           <br />
           <span className="text-slate-400">历史对话在左上角「历史」</span>
@@ -228,6 +231,7 @@ export default function Home() {
           // 缺省或异常时默认开启联网
           enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
           sources: sources.length > 0 ? sources : [...DEFAULT_LIT_CONFIG.sources],
+          sourceWeights: normalizeSourceWeights(parsed.sourceWeights),
         });
       }
     } catch { /* ignore */ }
@@ -250,11 +254,13 @@ export default function Home() {
         setPatientForm(EMPTY_PATIENT_FORM);
       }
     } else {
-      try {
-        const savedForm = localStorage.getItem('patientForm');
-        if (savedForm) setPatientForm(JSON.parse(savedForm));
-      } catch { /* ignore */ }
+      setPatientForm(EMPTY_PATIENT_FORM);
     }
+
+    // 清除旧版全局表单缓存，避免跨会话串台
+    try {
+      localStorage.removeItem('patientForm');
+    } catch { /* ignore */ }
 
     setHydrated(true);
   }, []);
@@ -317,23 +323,6 @@ export default function Home() {
   useEffect(() => {
     localStorage.setItem('litConfig', JSON.stringify(litConfig));
   }, [litConfig]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    localStorage.setItem('patientForm', JSON.stringify(patientForm));
-  }, [patientForm, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    setSettings((prev) => {
-      if (!prev) return prev;
-      const text = formatPatientForm(patientForm);
-      if (prev.patientInfo === text) return prev;
-      const next = { ...prev, patientInfo: text };
-      saveSettings(next);
-      return next;
-    });
-  }, [patientForm, hydrated]);
 
   const patientInfoText = formatPatientForm(patientForm);
 
@@ -676,7 +665,10 @@ export default function Home() {
   }, [settings]);
 
   const handleSend = useCallback(
-    async (userContent: string, sendOptions?: { images?: MessageImage[] }) => {
+    async (
+      userContent: string,
+      sendOptions?: { images?: MessageImage[]; historyOverride?: ChatMessageType[] }
+    ) => {
       if (isStreaming || !settings) return;
       if (!userContent.trim() && !(sendOptions?.images?.length)) return;
 
@@ -695,6 +687,7 @@ export default function Home() {
         setActiveConvId(convId);
       }
 
+      const baseHistory = sendOptions?.historyOverride ?? messages;
       const images = sendOptions?.images;
       const userMsg: ChatMessageType = {
         id: Date.now().toString(),
@@ -707,7 +700,7 @@ export default function Home() {
 
       assistantMsgRef.current = assistantMsg;
       autoScrollRef.current = true;
-      const nextMessages = [...messages, userMsg, assistantMsg];
+      const nextMessages = [...baseHistory, userMsg, assistantMsg];
       setMessages(nextMessages);
       messagesRef.current = nextMessages;
       setIsStreaming(true);
@@ -733,11 +726,10 @@ export default function Home() {
       };
 
       const endStream = () => {
-        setWorkflowSteps((prev) => setWorkflowStep(prev, 'generating', 'done'));
         setIsStreaming(false);
         abortRef.current = null;
         streamingConvIdRef.current = null;
-        setTimeout(() => setWorkflowVisible(false), 1200);
+        setTimeout(() => setWorkflowVisible(false), 1400);
       };
 
       const markStopped = () => {
@@ -756,7 +748,7 @@ export default function Home() {
         const activeSources = litConfig.sources.length
           ? litConfig.sources
           : (['deepseek', 'metaso', 'pubmed'] as LiteratureConfig['sources']);
-        const isFollowUp = messages.some((m) => m.role === 'assistant' && m.content.trim());
+        const isFollowUp = baseHistory.some((m) => m.role === 'assistant' && m.content.trim());
         const skipLitIntent = shouldSkipLiteratureSearch(userContent, isFollowUp);
         const withLiterature =
           litConfig.enabled && activeSources.length > 0 && !skipLitIntent;
@@ -765,7 +757,8 @@ export default function Home() {
           setErrorMsg('本轮为总结/确认类追问，已自动跳过联网检索（基于上文作答）');
         }
 
-        let steps = createInitialWorkflow(withLiterature);
+        const factCheckOn = settings.replyFactCheckEnabled !== false;
+        let steps = createInitialWorkflow(withLiterature, factCheckOn);
         setWorkflowSteps(steps);
         setWorkflowVisible(true);
 
@@ -816,31 +809,58 @@ export default function Home() {
             setWorkflowSteps(steps);
 
             // 追问时并入上文病例文本做相关度过滤，避免短句打分失真
-            const filterQuery = buildLiteratureFilterQuery(messages, userContent);
-            literatureCitations = filterRelevantCitations(agentResult.citations, filterQuery, 10);
+            const filterQuery = buildLiteratureFilterQuery(baseHistory, userContent);
+            literatureCitations = filterRelevantCitations(
+              agentResult.citations,
+              filterQuery,
+              10,
+              litConfig.sourceWeights
+            );
 
             steps = setWorkflowStep(steps, 'filtering', 'done', `保留 ${literatureCitations.length}`);
             setWorkflowSteps(steps);
 
-            if (agentResult.metasoContent || literatureCitations.length > 0 || agentResult.agentSummary) {
+            if (literatureCitations.length === 0) {
+              setErrorMsg(
+                agentResult.citations.length > 0
+                  ? '检索有结果，但相关度过滤后未保留可用引用；将主要依据 Skill/上文生成，请勿当作已引用文献。可调整检索源权重或补充关键词后重试。'
+                  : '本轮联网未获得可用文献；将主要依据 Skill/上文生成。可检查密钥、检索源或稍后重试。'
+              );
+            }
+
+            {
               const parts: string[] = [];
+              const hasCites = literatureCitations.length > 0;
+
               if (agentResult.toolTrace.length > 0) {
                 parts.push(
                   `[Agent工具轨迹]\n${agentResult.toolTrace.map((t, i) => `${i + 1}. ${t.summary}`).join('\n')}`
                 );
               }
-              if (agentResult.metasoContent) {
-                parts.push(`[秘塔学术检索结果]\n${agentResult.metasoContent}`);
-              }
-              if (literatureCitations.length > 0) {
+
+              if (hasCites) {
                 const n = literatureCitations.length;
                 parts.push(
-                  `[参考文献/联网结果]（仅允许引用编号 1–${n}，禁止编造超出范围的编号）\n${formatNumberedCitations(literatureCitations)}`
+                  `[参考文献/联网结果]（仅允许引用编号 1–${n}，禁止编造超出范围的编号；一条关键结论通常用 1～2 个最相关编号）\n${formatNumberedCitations(literatureCitations)}`
+                );
+                // 有编号列表时才附摘要，并标明不可单独当编号引用，避免散文冒充证据
+                if (agentResult.metasoContent?.trim()) {
+                  parts.push(
+                    `[秘塔学术检索原文（未经验证摘要）]\n（仅供理解背景；引用必须使用上方 [参考文献 k]，禁止把本段当作可编号文献。）\n${agentResult.metasoContent}`
+                  );
+                }
+                if (agentResult.agentSummary?.trim()) {
+                  parts.push(
+                    `[检索Agent小结（未经验证）]\n（不得单独作为 [参考文献 k]；与编号列表冲突时以编号列表为准并写明分歧。）\n${agentResult.agentSummary}`
+                  );
+                }
+              } else {
+                // 0 引用：不注入秘塔/Agent 散文，堵住「看起来像有证据」通道
+                parts.push(
+                  '[参考文献/联网结果]\n（本轮无可用编号文献。禁止输出任何 [参考文献 k]。请基于 Skill/内置知识与病例作答；Skill 来源标 [来源: Skill/内置知识（未核对最新版）]，不确定标 [来源: 专家经验]；并在结论中标明证据不足处。）'
                 );
               }
-              if (agentResult.agentSummary) {
-                parts.push(`[检索Agent小结]\n${agentResult.agentSummary}`);
-              }
+
               parts.push(`[用户问题]\n${userContent}`);
               if (isFollowUp) {
                 parts.push(
@@ -849,8 +869,9 @@ export default function Home() {
               }
               parts.push(
                 [
-                  '请结合以上检索结果与工具证据生成会诊意见或回答。',
-                  '引用格式必须为 [参考文献 k]，且 k 必须出现在上方列表中；无关结果请忽略。',
+                  hasCites
+                    ? '请结合上方编号文献生成会诊意见或回答。引用格式必须为 [参考文献 k]，且 k 必须在列表中；无关结果请忽略；禁止为显得全面而堆砌编号。'
+                    : '当前无可用引用列表：禁止输出任何 [参考文献 k]；具名指南不确定时勿编造名称与年份。',
                   '具体剂量/评分/PPO 等数字可以给出，但须有依据或写出计算过程；禁止无依据编造。',
                   '若不同来源或与上文结论冲突：必须写明「证据分歧」、说明更采信哪一方及理由（近年版指南/共识优先），无法判定则明确不确定并建议核对原文；不要静默忽略冲突。',
                 ].join('')
@@ -880,9 +901,9 @@ export default function Home() {
         const systemContent =
           mode === 'consultation'
             ? buildConsultationSystemPrompt(patientInfoText || undefined)
-            : FREE_CHAT_SYSTEM_PROMPT;
+            : buildFreeChatSystemPrompt(patientInfoText || undefined);
 
-        const historyForApi = [...messages, userMsg];
+        const historyForApi = [...baseHistory, userMsg];
         const apiMessages = buildApiMessages({
           systemContent,
           history: historyForApi,
@@ -928,6 +949,7 @@ export default function Home() {
           return;
         }
 
+        let streamFailed = false;
         await parseSSEStream(
           chatRes,
           {
@@ -946,24 +968,18 @@ export default function Home() {
               });
             },
             onDone: () => {
-              if (!stillOnThisConv() || !assistantMsgRef.current) {
-                endStream();
-                return;
-              }
+              if (!stillOnThisConv() || !assistantMsgRef.current) return;
               const raw = assistantMsgRef.current.content || '';
-              const cleaned = sanitizeCitationMarkers(raw, literatureCitations.length);
+              const cleaned = sanitizeEvidenceMarkers(raw, literatureCitations.length);
               patchAssistant({
                 ...assistantMsgRef.current,
                 content: cleaned,
                 ...(literatureCitations.length > 0 ? { citations: literatureCitations } : {}),
               });
               setWorkflowSteps((prev) => setWorkflowStep(prev, 'generating', 'done'));
-              setIsStreaming(false);
-              abortRef.current = null;
-              streamingConvIdRef.current = null;
-              setTimeout(() => setWorkflowVisible(false), 1800);
             },
             onError: (error) => {
+              streamFailed = true;
               let friendlyErr = error;
               if (error.includes('network') || error.includes('fetch')) {
                 friendlyErr = '网络连接中断，请检查网络后重试';
@@ -982,6 +998,107 @@ export default function Home() {
           },
           signal
         );
+
+        if (signal.aborted) {
+          markStopped();
+          return;
+        }
+        if (streamFailed) return;
+        if (!stillOnThisConv() || !assistantMsgRef.current) {
+          endStream();
+          return;
+        }
+
+        // 回复前事实/数字复核：低温二次检查，只降级无据数字，禁止另编数值
+        const draft = assistantMsgRef.current.content || '';
+        const canFactCheck =
+          factCheckOn &&
+          draft.trim().length > 0 &&
+          !draft.includes('**错误**') &&
+          !draft.includes('（已停止生成）');
+
+        if (canFactCheck) {
+          setWorkflowVisible(true);
+          setWorkflowSteps((prev) => setWorkflowStep(prev, 'factcheck', 'active', '数字与引用'));
+          try {
+            const fcMessages = buildFactCheckMessages({
+              draft,
+              patientInfo: patientInfoText || undefined,
+              userQuestion: userContent,
+              citations: literatureCitations,
+            });
+            const fcBody: Record<string, unknown> = { messages: fcMessages };
+            if (provider && (provider.apiKey || provider.apiUrl || provider.model)) {
+              if (provider.apiUrl) fcBody.apiUrl = provider.apiUrl;
+              if (provider.apiKey) fcBody.apiKey = provider.apiKey;
+              // 复核用文本模型即可；避免误用 vision
+              if (provider.model && !isVisionModel(provider.model)) {
+                fcBody.model = provider.model;
+              } else {
+                fcBody.model = 'deepseek-chat';
+              }
+            }
+
+            const fcRes = await fetch('/api/fact-check', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(fcBody),
+              signal,
+            });
+
+            if (signal.aborted) {
+              markStopped();
+              return;
+            }
+
+            if (fcRes.ok) {
+              const fcData = (await fcRes.json()) as { content?: string; error?: string };
+              const parsed = parseFactCheckResponse(fcData.content || '', draft);
+              const finalContent = sanitizeEvidenceMarkers(
+                parsed.content,
+                literatureCitations.length
+              );
+              patchAssistant({
+                ...assistantMsgRef.current,
+                content: finalContent,
+                factCheck: {
+                  status: parsed.status,
+                  issues: parsed.issues,
+                },
+                ...(literatureCitations.length > 0 ? { citations: literatureCitations } : {}),
+              });
+              setWorkflowSteps((prev) =>
+                setWorkflowStep(
+                  prev,
+                  'factcheck',
+                  'done',
+                  parsed.status === 'revised'
+                    ? `已修正 ${parsed.issues.length || 1} 处`
+                    : '通过'
+                )
+              );
+            } else {
+              const errData = (await fcRes.json().catch(() => ({}))) as { error?: string };
+              console.warn('[FactCheck]', errData.error || fcRes.status);
+              setWorkflowSteps((prev) =>
+                setWorkflowStep(prev, 'factcheck', 'done', '复核跳过')
+              );
+              setErrorMsg('事实复核未完成，已展示生成稿；请人工核对剂量与引用。');
+            }
+          } catch (fcErr) {
+            if (fcErr instanceof Error && fcErr.name === 'AbortError') {
+              markStopped();
+              return;
+            }
+            console.warn('[FactCheck]', fcErr);
+            setWorkflowSteps((prev) => setWorkflowStep(prev, 'factcheck', 'done', '复核跳过'));
+            setErrorMsg('事实复核出错，已展示生成稿；请人工核对剂量与引用。');
+          }
+        } else if (factCheckOn) {
+          setWorkflowSteps((prev) => setWorkflowStep(prev, 'factcheck', 'skipped'));
+        }
+
+        endStream();
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') {
           markStopped();
@@ -1016,6 +1133,23 @@ export default function Home() {
     ]
   );
 
+  const handleRegenerate = useCallback(
+    (assistantMsgId: string) => {
+      if (isStreaming) return;
+      const idx = messages.findIndex((m) => m.id === assistantMsgId);
+      if (idx <= 0) return;
+      let userIdx = idx - 1;
+      while (userIdx >= 0 && messages[userIdx].role !== 'user') userIdx -= 1;
+      if (userIdx < 0) return;
+      const userMsg = messages[userIdx];
+      void handleSend(userMsg.content, {
+        images: userMsg.images,
+        historyOverride: messages.slice(0, userIdx),
+      });
+    },
+    [isStreaming, messages, handleSend]
+  );
+
   // 流式过程节流落盘 + 结束时再存一次；落盘 ID 与生成会话对齐，防止串台
   useEffect(() => {
     if (messages.length === 0) return;
@@ -1046,7 +1180,7 @@ export default function Home() {
   const activeProvider = settings ? getActiveProvider(settings) : undefined;
 
   return (
-    <div className="flex h-dvh">
+    <div className="flex h-dvh overflow-hidden pt-[env(safe-area-inset-top)]">
       <Sidebar
         open={sidebarOpen}
         conversations={conversations}
@@ -1058,123 +1192,172 @@ export default function Home() {
         onClose={() => setSidebarOpen(false)}
       />
 
-      <div className="flex flex-1 flex-col bg-slate-50 dark:bg-slate-950">
-        {/* Header */}
-        <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white/80 px-3 py-2.5 backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/80 sm:px-4">
-          <div className="flex items-center gap-2">
-            <div className="relative">
+      <div className="flex min-w-0 flex-1 flex-col bg-slate-50 dark:bg-slate-950">
+        {/* Header：手机端拆成两行，避免历史/品牌/导出与右侧工具挤爆 */}
+        <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/80 backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/80">
+          <div className="flex items-center gap-1.5 px-2.5 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={toggleSidebar}
+                  className={`flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors sm:gap-1.5 sm:px-2.5 ${
+                    sidebarOpen
+                      ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                  title="历史对话"
+                  aria-label="历史对话"
+                  aria-expanded={sidebarOpen}
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                    <path
+                      fillRule="evenodd"
+                      d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm.75-13a.75.75 0 0 0-1.5 0v5c0 .414.336.75.75.75h4a.75.75 0 0 0 0-1.5h-3.25V5Z"
+                      clipRule="evenodd"
+                    />
+                  </svg>
+                  <span>历史</span>
+                </button>
+                {showHistoryHint && !sidebarOpen && (
+                  <div className="absolute left-0 top-full z-20 mt-2 w-48 rounded-lg border border-blue-200 bg-white px-3 py-2 text-left shadow-lg dark:border-blue-800 dark:bg-slate-900">
+                    <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                      点这里打开<strong className="font-semibold text-slate-800 dark:text-slate-100">历史对话</strong>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={dismissHistoryHint}
+                      className="mt-1.5 text-[11px] font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400"
+                    >
+                      知道了
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <BrandMark />
+              <h1 className="min-w-0 truncate text-sm font-semibold text-slate-800 dark:text-slate-100 sm:text-base">
+                <span className="sm:hidden">会诊助手</span>
+                <span className="hidden sm:inline">麻醉科会诊助手</span>
+              </h1>
+
               <button
                 type="button"
-                onClick={toggleSidebar}
-                className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
-                  sidebarOpen
-                    ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
-                    : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
-                title="历史对话"
-                aria-label="历史对话"
-                aria-expanded={sidebarOpen}
+                onClick={handleNewChat}
+                disabled={messages.length === 0 && !isStreaming}
+                className="ml-0.5 flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 active:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800 sm:ml-1 sm:px-2.5"
+                title="新建对话"
+                aria-label="新建对话"
               >
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
-                  <path
-                    fillRule="evenodd"
-                    d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm.75-13a.75.75 0 0 0-1.5 0v5c0 .414.336.75.75.75h4a.75.75 0 0 0 0-1.5h-3.25V5Z"
-                    clipRule="evenodd"
-                  />
+                  <path d="M5.433 13.917l1.262-3.155A4 4 0 017.58 9.42l6.92-6.918a2.121 2.121 0 013 3l-6.92 6.918c-.383.383-.84.685-1.343.886l-3.154 1.262a.5.5 0 01-.65-.65z" />
+                  <path d="M3.5 5.75c0-.69.56-1.25 1.25-1.25H10A.75.75 0 0010 3H4.75A2.75 2.75 0 002 5.75v9.5A2.75 2.75 0 004.75 18h9.5A2.75 2.75 0 0017 15.25V10a.75.75 0 00-1.5 0v5.25c0 .69-.56 1.25-1.25 1.25h-9.5c-.69 0-1.25-.56-1.25-1.25v-9.5z" />
                 </svg>
-                <span>历史</span>
+                <span className="hidden md:inline">新对话</span>
               </button>
-              {showHistoryHint && !sidebarOpen && (
-                <div className="absolute left-0 top-full z-20 mt-2 w-48 rounded-lg border border-blue-200 bg-white px-3 py-2 text-left shadow-lg dark:border-blue-800 dark:bg-slate-900">
-                  <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                    点这里打开<strong className="font-semibold text-slate-800 dark:text-slate-100">历史对话</strong>
-                  </p>
+
+              {messages.length > 0 && (
+                <div className="ml-0.5 hidden items-center gap-1 sm:flex">
                   <button
                     type="button"
-                    onClick={dismissHistoryHint}
-                    className="mt-1.5 text-[11px] font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400"
+                    onClick={handleExportMarkdown}
+                    disabled={isStreaming}
+                    className="flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+                    title="导出整段对话为 Markdown"
                   >
-                    知道了
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                      <path d="M10.75 2.75a.75.75 0 0 0-1.5 0v8.69L6.3 8.49a.75.75 0 0 0-1.1 1.02l4.25 4.5a.75.75 0 0 0 1.1 0l4.25-4.5a.75.75 0 0 0-1.1-1.02l-2.95 3.12V2.75Z" />
+                      <path d="M3.5 12.75a.75.75 0 0 0-1.5 0v2.5A2.75 2.75 0 0 0 4.75 18h10.5A2.75 2.75 0 0 0 18 15.25v-2.5a.75.75 0 0 0-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5Z" />
+                    </svg>
+                    <span className="hidden lg:inline">导出MD</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportPrint}
+                    disabled={isStreaming}
+                    className="flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+                    title="打印 / 另存为 PDF"
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                      <path fillRule="evenodd" d="M5 2.75C5 1.784 5.784 1 6.75 1h6.5c.966 0 1.75.784 1.75 1.75v3.552c.377.046.75.12 1.116.223A2.25 2.25 0 0 1 18 8.75v4.5A2.25 2.25 0 0 1 15.75 15.5h-.25v1.75A1.75 1.75 0 0 1 13.75 19h-7.5A1.75 1.75 0 0 1 4.5 17.25V15.5h-.25A2.25 2.25 0 0 1 2 13.25v-4.5A2.25 2.25 0 0 1 3.884 6.525c.366-.103.74-.177 1.116-.223V2.75ZM6.5 4h7V2.75a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25V4ZM5.75 14h8.5v3.25a.25.25 0 0 1-.25.25h-8a.25.25 0 0 1-.25-.25V14Z" clipRule="evenodd" />
+                    </svg>
+                    <span className="hidden lg:inline">打印</span>
                   </button>
                 </div>
               )}
             </div>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
-                <path d="M10 2a.75.75 0 0 1 .75.75v5.5h5.5a.75.75 0 0 1 0 1.5h-5.5v5.5a.75.75 0 0 1-1.5 0v-5.5h-5.5a.75.75 0 0 1 0-1.5h5.5v-5.5A.75.75 0 0 1 10 2Z" />
-              </svg>
+
+            <div className="hidden shrink-0 md:block">
+              <ModeToggle mode={mode} onChange={handleModeChange} />
             </div>
-            <h1 className="hidden text-base font-semibold text-slate-800 dark:text-slate-100 sm:block">麻醉科会诊助手</h1>
-            <button onClick={handleNewChat} disabled={messages.length === 0 && !isStreaming} className="ml-1 flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 active:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800 sm:ml-2" title="新建对话">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
-                <path d="M5.433 13.917l1.262-3.155A4 4 0 017.58 9.42l6.92-6.918a2.121 2.121 0 013 3l-6.92 6.918c-.383.383-.84.685-1.343.886l-3.154 1.262a.5.5 0 01-.65-.65z" />
-                <path d="M3.5 5.75c0-.69.56-1.25 1.25-1.25H10A.75.75 0 0010 3H4.75A2.75 2.75 0 002 5.75v9.5A2.75 2.75 0 004.75 18h9.5A2.75 2.75 0 0017 15.25V10a.75.75 0 00-1.5 0v5.25c0 .69-.56 1.25-1.25 1.25h-9.5c-.69 0-1.25-.56-1.25-1.25v-9.5z" />
-              </svg>
-              <span className="hidden sm:inline">新对话</span>
-            </button>
+
+            <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+              <LiteratureSelector
+                config={litConfig}
+                onChange={(cfg) => setLitConfig(cfg)}
+              />
+              <button
+                type="button"
+                onClick={toggleDarkMode}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                title={darkMode ? '浅色模式' : '深色模式'}
+              >
+                {darkMode ? (
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4.5 w-4.5">
+                    <path d="M10 2a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 10 2ZM10 15a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 10 15ZM10 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM15.657 5.404a.75.75 0 1 0-1.06-1.06l-1.061 1.06a.75.75 0 0 0 1.06 1.06l1.06-1.06ZM6.464 14.596a.75.75 0 1 0-1.06-1.06l-1.06 1.06a.75.75 0 0 0 1.06 1.06l1.06-1.06ZM18 10a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 18 10ZM5 10a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 5 10ZM14.596 15.657a.75.75 0 0 0 1.06-1.06l-1.06-1.061a.75.75 0 1 0-1.06 1.06l1.06 1.06ZM5.404 6.464a.75.75 0 0 0 1.06-1.06l-1.06-1.06a.75.75 0 1 0-1.06 1.06l1.06 1.06Z" />
+                  </svg>
+                ) : (
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4.5 w-4.5">
+                    <path fillRule="evenodd" d="M7.455 2.004a.75.75 0 0 1 .26.77 7 7 0 0 0 9.958 7.967.75.75 0 0 1 1.067.853A8.5 8.5 0 1 1 6.647 1.921a.75.75 0 0 1 .808.083Z" clipRule="evenodd" />
+                  </svg>
+                )}
+              </button>
+              <Link
+                href="/settings"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                title="设置"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4.5 w-4.5">
+                  <path fillRule="evenodd" d="M8.34 1.804A1 1 0 0 1 9.32 1h1.36a1 1 0 0 1 .98.804l.295 1.473c.497.2.966.46 1.397.772l1.424-.467a1 1 0 0 1 1.164.49l.68 1.178a1 1 0 0 1-.184 1.215l-1.13 1.005a6.025 6.025 0 0 1 0 1.06l1.13 1.005a1 1 0 0 1 .183 1.215l-.68 1.178a1 1 0 0 1-1.163.49l-1.424-.467a5.954 5.954 0 0 1-1.398.772l-.294 1.473A1 1 0 0 1 10.68 19H9.32a1 1 0 0 1-.98-.804l-.295-1.473a5.954 5.954 0 0 1-1.397-.772l-1.424.467a1 1 0 0 1-1.164-.49l-.68-1.178a1 1 0 0 1 .184-1.215l1.13-1.005a6.024 6.024 0 0 1 0-1.06l-1.13-1.005a1 1 0 0 1-.184-1.215l.68-1.178a1 1 0 0 1 1.164-.49l1.424.467c.431-.312.9-.572 1.397-.772l.295-1.473ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" clipRule="evenodd" />
+                </svg>
+              </Link>
+            </div>
+          </div>
+
+          {/* 手机/窄屏：模式切换 + 导出操作 */}
+          <div className="flex items-center justify-between gap-2 border-t border-slate-100 px-2.5 py-1.5 dark:border-slate-800 md:hidden">
+            <ModeToggle mode={mode} onChange={handleModeChange} compact />
             {messages.length > 0 && (
-              <div className="ml-1 flex items-center gap-1">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={handleExportMarkdown}
                   disabled={isStreaming}
-                  className="flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
-                  title="导出整段对话为 Markdown"
+                  className="flex h-7 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+                  title="导出 Markdown"
                 >
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-3.5 w-3.5">
                     <path d="M10.75 2.75a.75.75 0 0 0-1.5 0v8.69L6.3 8.49a.75.75 0 0 0-1.1 1.02l4.25 4.5a.75.75 0 0 0 1.1 0l4.25-4.5a.75.75 0 0 0-1.1-1.02l-2.95 3.12V2.75Z" />
                     <path d="M3.5 12.75a.75.75 0 0 0-1.5 0v2.5A2.75 2.75 0 0 0 4.75 18h10.5A2.75 2.75 0 0 0 18 15.25v-2.5a.75.75 0 0 0-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5Z" />
                   </svg>
-                  <span className="hidden sm:inline">导出MD</span>
+                  导出
                 </button>
                 <button
                   type="button"
                   onClick={handleExportPrint}
                   disabled={isStreaming}
-                  className="flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="flex h-7 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
                   title="打印 / 另存为 PDF"
                 >
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-3.5 w-3.5">
                     <path fillRule="evenodd" d="M5 2.75C5 1.784 5.784 1 6.75 1h6.5c.966 0 1.75.784 1.75 1.75v3.552c.377.046.75.12 1.116.223A2.25 2.25 0 0 1 18 8.75v4.5A2.25 2.25 0 0 1 15.75 15.5h-.25v1.75A1.75 1.75 0 0 1 13.75 19h-7.5A1.75 1.75 0 0 1 4.5 17.25V15.5h-.25A2.25 2.25 0 0 1 2 13.25v-4.5A2.25 2.25 0 0 1 3.884 6.525c.366-.103.74-.177 1.116-.223V2.75ZM6.5 4h7V2.75a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25V4ZM5.75 14h8.5v3.25a.25.25 0 0 1-.25.25h-8a.25.25 0 0 1-.25-.25V14Z" clipRule="evenodd" />
                   </svg>
-                  <span className="hidden sm:inline">打印</span>
+                  打印
                 </button>
               </div>
             )}
           </div>
-
-          <div className="hidden sm:block">
-            <ModeToggle mode={mode} onChange={handleModeChange} />
-          </div>
-
-          <div className="flex items-center gap-2 sm:gap-3">
-            <LiteratureSelector
-              config={litConfig}
-              onChange={(cfg) => setLitConfig(cfg)}
-            />
-            <button onClick={toggleDarkMode} className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200" title={darkMode ? '浅色模式' : '深色模式'}>
-              {darkMode ? (
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4.5 w-4.5">
-                  <path d="M10 2a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 10 2ZM10 15a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 10 15ZM10 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM15.657 5.404a.75.75 0 1 0-1.06-1.06l-1.061 1.06a.75.75 0 0 0 1.06 1.06l1.06-1.06ZM6.464 14.596a.75.75 0 1 0-1.06-1.06l-1.06 1.06a.75.75 0 0 0 1.06 1.06l1.06-1.06ZM18 10a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 18 10ZM5 10a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 5 10ZM14.596 15.657a.75.75 0 0 0 1.06-1.06l-1.06-1.061a.75.75 0 1 0-1.06 1.06l1.06 1.06ZM5.404 6.464a.75.75 0 0 0 1.06-1.06l-1.06-1.06a.75.75 0 1 0-1.06 1.06l1.06 1.06Z" />
-                </svg>
-              ) : (
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4.5 w-4.5">
-                  <path fillRule="evenodd" d="M7.455 2.004a.75.75 0 0 1 .26.77 7 7 0 0 0 9.958 7.967.75.75 0 0 1 1.067.853A8.5 8.5 0 1 1 6.647 1.921a.75.75 0 0 1 .808.083Z" clipRule="evenodd" />
-                </svg>
-              )}
-            </button>
-            <Link href="/settings" className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200" title="设置">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4.5 w-4.5">
-                <path fillRule="evenodd" d="M8.34 1.804A1 1 0 0 1 9.32 1h1.36a1 1 0 0 1 .98.804l.295 1.473c.497.2.966.46 1.397.772l1.424-.467a1 1 0 0 1 1.164.49l.68 1.178a1 1 0 0 1-.184 1.215l-1.13 1.005a6.025 6.025 0 0 1 0 1.06l1.13 1.005a1 1 0 0 1 .183 1.215l-.68 1.178a1 1 0 0 1-1.163.49l-1.424-.467a5.954 5.954 0 0 1-1.398.772l-.294 1.473A1 1 0 0 1 10.68 19H9.32a1 1 0 0 1-.98-.804l-.295-1.473a5.954 5.954 0 0 1-1.397-.772l-1.424.467a1 1 0 0 1-1.164-.49l-.68-1.178a1 1 0 0 1 .184-1.215l1.13-1.005a6.024 6.024 0 0 1 0-1.06l-1.13-1.005a1 1 0 0 1-.184-1.215l.68-1.178a1 1 0 0 1 1.164-.49l1.424.467c.431-.312.9-.572 1.397-.772l.295-1.473ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" clipRule="evenodd" />
-              </svg>
-            </Link>
-          </div>
         </header>
-
-        {/* Mobile mode toggle */}
-        <div className="flex justify-center border-b border-slate-200 bg-white py-2 dark:border-slate-700 dark:bg-slate-900 sm:hidden">
-          <ModeToggle mode={mode} onChange={handleModeChange} />
-        </div>
 
         <AgentWorkflowBar steps={workflowSteps} visible={workflowVisible} />
 
@@ -1186,17 +1369,24 @@ export default function Home() {
             onUseSample={handleUseSample}
           />
         ) : (
-          <div ref={chatContainerRef} className="flex-1 overflow-y-auto px-4 py-4">
+          <div ref={chatContainerRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4 sm:py-4">
             <div className="mx-auto max-w-3xl space-y-4">
               {messages.map((msg) => (
-                <ChatMessage key={msg.id} message={msg} isStreaming={isStreaming && msg.id === assistantMsgRef.current?.id} mode={mode} onEdit={handleEditMessage} />
+                <ChatMessage
+                  key={msg.id}
+                  message={msg}
+                  isStreaming={isStreaming && msg.id === assistantMsgRef.current?.id}
+                  mode={mode}
+                  onEdit={handleEditMessage}
+                  onRegenerate={handleRegenerate}
+                />
               ))}
               <div ref={messagesEndRef} />
             </div>
           </div>
         )}
 
-        <div className="border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-900">
+        <div className="border-t border-slate-200 bg-white px-3 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-slate-700 dark:bg-slate-900 sm:px-4 sm:py-3">
           <div className="mx-auto max-w-3xl">
             {mode === 'consultation' && (
               <PatientForm value={patientForm} onChange={setPatientForm} disabled={isStreaming} />

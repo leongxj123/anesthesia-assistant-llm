@@ -11,11 +11,21 @@ export interface AppSettings {
   activeProviderId: string;
   patientInfo: string;
   metasoApiKey?: string;
+  /**
+   * 回复前事实/数字复核（默认开启）。
+   * 流式生成结束后再调一次低温模型，只降级无据数字、不另编数值。
+   */
+  replyFactCheckEnabled?: boolean;
 }
 
 export interface MessageImage {
   name: string;
   dataUrl: string;
+}
+
+export interface MessageFactCheckMeta {
+  status: 'ok' | 'revised';
+  issues: Array<{ what: string; action: string }>;
 }
 
 export interface ChatMessage {
@@ -26,6 +36,8 @@ export interface ChatMessage {
   images?: MessageImage[];
   citations?: Citation[];
   reasoning?: string;
+  /** 回复前事实/数字复核结果（仅展示用） */
+  factCheck?: MessageFactCheckMeta;
   timestamp: number;
 }
 
@@ -42,10 +54,15 @@ export interface Citation {
 
 export type LiteratureSource = 'pubmed' | 'metaso' | 'deepseek';
 
+/** 来源权重（1–10）：相关度接近时优先高权重源 */
+export type SourceWeights = Record<LiteratureSource, number>;
+
 export interface LiteratureConfig {
   /** 是否开启联网/文献检索（会诊与问答均可开关） */
   enabled: boolean;
   sources: LiteratureSource[];
+  /** 可选；缺省按秘塔 > PubMed > DeepSeek */
+  sourceWeights?: SourceWeights;
 }
 
 export type ChatMode = 'consultation' | 'freeChat';

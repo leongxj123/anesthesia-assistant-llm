@@ -11,14 +11,26 @@ import {
   subscribeSettings,
 } from '@/lib/settings';
 
-function Toast({ message, onClose }: { message: string; onClose: () => void }) {
+function Toast({
+  message,
+  tone = 'ok',
+  onClose,
+}: {
+  message: string;
+  tone?: 'ok' | 'err';
+  onClose: () => void;
+}) {
   useEffect(() => {
-    const timer = setTimeout(onClose, 2000);
+    const timer = setTimeout(onClose, 3200);
     return () => clearTimeout(timer);
   }, [onClose]);
 
   return (
-    <div className="fixed top-4 right-4 z-50 sm:top-6 sm:right-6 rounded-lg bg-green-600 px-5 py-3 text-sm font-medium text-white shadow-lg">
+    <div
+      className={`fixed top-4 right-4 z-50 sm:top-6 sm:right-6 rounded-lg px-5 py-3 text-sm font-medium text-white shadow-lg ${
+        tone === 'ok' ? 'bg-green-600' : 'bg-red-600'
+      }`}
+    >
       {message}
     </div>
   );
@@ -28,11 +40,39 @@ export default function SettingsPage() {
   const stored = useSyncExternalStore(subscribeSettings, loadSettings, getDefaultSettings);
   const [draft, setDraft] = useState<AppSettings | null>(null);
   const settings = draft ?? stored;
-  const { providers, activeProviderId, metasoApiKey } = settings;
-  const [toast, setToast] = useState('');
+  const { providers, activeProviderId, metasoApiKey, replyFactCheckEnabled } = settings;
+  const factCheckOn = replyFactCheckEnabled !== false;
+  const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'err' } | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
 
-  function showToast(msg: string) {
-    setToast(msg);
+  function showToast(msg: string, tone: 'ok' | 'err' = 'ok') {
+    setToast({ message: msg, tone });
+  }
+
+  async function testProvider(provider: APIProvider) {
+    setTestingId(provider.id);
+    try {
+      const res = await fetch('/api/test-connection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          apiUrl: provider.apiUrl,
+          apiKey: provider.apiKey,
+          model: provider.model,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string; preview?: string };
+      if (data.ok) {
+        showToast(`「${provider.name}」连接成功${data.preview ? `：${data.preview}` : ''}`, 'ok');
+      } else {
+        showToast(`「${provider.name}」连接失败：${data.error || `HTTP ${res.status}`}`, 'err');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '网络错误';
+      showToast(`「${provider.name}」连接失败：${msg}`, 'err');
+    } finally {
+      setTestingId(null);
+    }
   }
 
   function patch(partial: Partial<AppSettings>) {
@@ -79,7 +119,9 @@ export default function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-4 sm:py-8">
-      {toast && <Toast message={toast} onClose={() => setToast('')} />}
+      {toast && (
+        <Toast message={toast.message} tone={toast.tone} onClose={() => setToast(null)} />
+      )}
 
       <Link
         href="/"
@@ -176,6 +218,16 @@ export default function SettingsPage() {
                   />
                 </div>
               </div>
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => testProvider(provider)}
+                  disabled={testingId === provider.id}
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-blue-300 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:text-slate-300 dark:hover:border-blue-600 dark:hover:text-blue-300"
+                >
+                  {testingId === provider.id ? '测试中…' : '测试连接'}
+                </button>
+              </div>
             </div>
           ))}
         </div>
@@ -220,18 +272,55 @@ export default function SettingsPage() {
         </div>
       </section>
 
+      <section className="mb-10">
+        <h2 className="mb-1 text-lg font-semibold text-slate-700 dark:text-slate-200">回复前事实复核</h2>
+        <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
+          流式生成结束后，再用低温模型核对剂量、评分、百分比、时窗与引用标记。无依据的数字会降级为不确定表述，
+          <span className="font-medium text-slate-600 dark:text-slate-300">不会另编「正确」数值</span>
+          。开启后每轮约多一次 API 调用。
+        </p>
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-4 dark:border-slate-700 dark:bg-slate-800">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-slate-700 dark:text-slate-200">启用回复前复核</p>
+            <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
+              默认开启。关闭可加快出字，但须自行更仔细核对医疗数字。
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={factCheckOn}
+            onClick={() => {
+              const next = { ...settings, replyFactCheckEnabled: !factCheckOn };
+              setDraft(next);
+              saveSettings(next);
+              setDraft(null);
+              showToast(factCheckOn ? '已关闭回复前复核' : '已开启回复前复核');
+            }}
+            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+              factCheckOn ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-600'
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                factCheckOn ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+      </section>
+
       <section className="mb-10 rounded-xl border border-blue-100 bg-blue-50/30 p-5 dark:border-blue-800 dark:bg-blue-900/20">
         <h2 className="mb-2 text-lg font-semibold text-slate-700 dark:text-slate-200">使用说明</h2>
         <ul className="space-y-1.5 text-sm text-slate-600 dark:text-slate-400">
-          <li>- 会诊模式：可填写结构化患者信息，或粘贴病例 / 上传附件</li>
-          <li>- 附件可多选；图片缩略图右上角可单张删除，亦可「全部清除」</li>
-          <li>- 附件：.txt / PDF 文本提取；图片使用 deepseek-flash Vision，并参与多轮对话</li>
-          <li>- 「联网检索」可随时开关；开启后可选 DeepSeek 联网 / 秘塔 / PubMed</li>
-          <li>- 多轮追问建议关闭联网，基于上文连续对话；需要补证据时再打开</li>
-          <li>- Agent 工作流：检索规划 → 工具检索 → 相关过滤 → 增强生成</li>
-          <li>- 欢迎页提供脱敏样例，可一键演示评测病例</li>
-          <li>- 侧边栏可「清空本地历史」，病历默认仅存本机浏览器</li>
-          <li>- 输出仅供临床参考，不构成诊疗建议</li>
+          <li>- 会诊模式：结构化患者信息随会话隔离保存，切换对话不会串台</li>
+          <li>- 附件可多选（有大小上限）；图片可单张删除；支持拖放上传</li>
+          <li>- 「联网检索」可开关，并可调整秘塔 / PubMed / DeepSeek 权重</li>
+          <li>- 「回复前事实复核」默认开：生成后再核对数字/引用，可在上方关闭</li>
+          <li>- 助手消息可「重新生成」；生成中可停止</li>
+          <li>- Agent：同轮多源并发 → 相关过滤 → 增强生成 →（可选）事实复核</li>
+          <li>- 上方可为每套模型点「测试连接」验证 Key</li>
+          <li>- 侧边栏「历史」可恢复对话；输出仅供临床参考</li>
         </ul>
       </section>
 

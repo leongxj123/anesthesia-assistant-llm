@@ -73,10 +73,15 @@ export default function PatientForm({ value, onChange, disabled }: PatientFormPr
           >
             <path d="M6.22 4.22a.75.75 0 0 1 1.06 0l3.25 3.25a.75.75 0 0 1 0 1.06l-3.25 3.25a.75.75 0 0 1-1.06-1.06L8.94 8 6.22 5.28a.75.75 0 0 1 0-1.06Z" />
           </svg>
-          <span className="font-medium">结构化患者信息</span>
-          <span className="text-xs text-slate-400">
-            {filledCount > 0 ? `已填 ${filledCount} 项 · 将注入会诊 Skill` : '可选 · 提高分级与建议准确性'}
-          </span>
+          <span className="shrink-0 font-medium">结构化患者信息</span>
+          {filledCount > 0 ? (
+            <span className="truncate text-xs text-slate-400">
+              已填 {filledCount} 项
+              <span className="hidden sm:inline"> · 将注入会诊 Skill</span>
+            </span>
+          ) : (
+            <span className="hidden text-xs text-slate-400 sm:inline">可选 · 提高分级与建议准确性</span>
+          )}
         </button>
         {filledCount > 0 && (
           <button

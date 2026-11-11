@@ -63,4 +63,53 @@ describe('filterRelevantCitations', () => {
     assert.equal(out.some((c) => /Pharmacology/i.test(c.title)), false);
     assert.equal(out.some((c) => /COPD|lobectomy/i.test(c.title)), true);
   });
+
+  it('returns empty when query has no extractable terms (fail-closed)', () => {
+    const citations: Citation[] = [
+      {
+        title: 'Random perioperative anesthesia review',
+        link: 'https://example.com/x',
+        source: 'deepseek',
+        snippet: 'general notes',
+      },
+    ];
+    const out = filterRelevantCitations(citations, '???', 10);
+    assert.equal(out.length, 0);
+  });
+
+  it('when relevance is close, prefers higher source weight (metaso > pubmed > deepseek)', () => {
+    const citations: Citation[] = [
+      {
+        title: 'COPD lobectomy anesthesia perioperative FEV1 management',
+        link: 'https://example.com/ds',
+        source: 'deepseek',
+        snippet: 'COPD lobectomy anesthesia FEV1',
+      },
+      {
+        title: 'COPD lobectomy anesthesia perioperative FEV1 review',
+        link: 'https://pubmed.ncbi.nlm.nih.gov/111',
+        source: 'pubmed',
+        snippet: 'COPD lobectomy anesthesia FEV1',
+      },
+      {
+        title: 'COPD 肺叶切除围术期麻醉管理 FEV1',
+        link: 'https://example.com/metaso',
+        source: 'metaso',
+        snippet: 'COPD 肺叶 lobectomy anesthesia FEV1',
+      },
+    ];
+    const out = filterRelevantCitations(citations, caseText, 10, {
+      metaso: 3,
+      pubmed: 2,
+      deepseek: 1,
+    });
+    assert.ok(out.length >= 2);
+    assert.equal(out[0].source, 'metaso');
+    const sources = out.map((c) => c.source);
+    const mi = sources.indexOf('metaso');
+    const pi = sources.indexOf('pubmed');
+    const di = sources.indexOf('deepseek');
+    if (mi >= 0 && pi >= 0) assert.ok(mi < pi);
+    if (pi >= 0 && di >= 0) assert.ok(pi < di);
+  });
 });

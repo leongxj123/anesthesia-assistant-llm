@@ -48,6 +48,20 @@ const ACCEPTED_TYPES = '.txt,.pdf,.jpg,.jpeg,.png,.webp';
 const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp'];
 const TEXT_EXTENSIONS = ['txt'];
 const MAX_ATTACHMENTS = 12;
+const MAX_TXT_BYTES = 2 * 1024 * 1024; // 2MB
+const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15MB
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8MB
+
+function maxBytesForExt(ext: string): number {
+  if (TEXT_EXTENSIONS.includes(ext)) return MAX_TXT_BYTES;
+  if (ext === 'pdf') return MAX_PDF_BYTES;
+  if (IMAGE_EXTENSIONS.includes(ext)) return MAX_IMAGE_BYTES;
+  return MAX_PDF_BYTES;
+}
+
+function formatSizeMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 0 : 1)}MB`;
+}
 
 function getExtension(filename: string): string {
   return filename.split('.').pop()?.toLowerCase() ?? '';
@@ -181,6 +195,24 @@ export default function ChatInput({
 
         const ext = getExtension(file.name);
         const id = newFileId();
+        const limit = maxBytesForExt(ext);
+        if (file.size > limit) {
+          setFiles((prev) => {
+            if (prev.length >= MAX_ATTACHMENTS) return prev;
+            return [
+              ...prev,
+              {
+                id,
+                name: file.name,
+                content: `[文件: ${file.name}]（超过大小上限 ${formatSizeMb(limit)}，当前 ${formatSizeMb(file.size)}，请压缩后重试）`,
+                type: file.type || 'application/octet-stream',
+                status: 'error',
+                isImage: IMAGE_EXTENSIONS.includes(ext),
+              },
+            ];
+          });
+          continue;
+        }
 
         if (TEXT_EXTENSIONS.includes(ext)) {
           const text = await file.text();
@@ -566,9 +598,13 @@ export default function ChatInput({
           </svg>
         </button>
       </div>
-      <p className="px-1 text-[11px] text-slate-400 dark:text-slate-500">
-        Enter 发送 · Shift+Enter 换行 · 可拖拽或点回形针上传 .txt / PDF / 图片（最多 {MAX_ATTACHMENTS}{' '}
-        个，传错可删）。请注意病历脱敏。
+      <p className="px-1 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
+        <span className="sm:hidden">发送 / 换行 · 可上传附件（注意脱敏）</span>
+        <span className="hidden sm:inline">
+          Enter 发送 · Shift+Enter 换行 · 可拖拽或点回形针上传 .txt(≤{formatSizeMb(MAX_TXT_BYTES)}) / PDF(≤
+          {formatSizeMb(MAX_PDF_BYTES)}) / 图片(≤{formatSizeMb(MAX_IMAGE_BYTES)})，最多 {MAX_ATTACHMENTS}{' '}
+          个。请注意病历脱敏。
+        </span>
       </p>
     </div>
   );

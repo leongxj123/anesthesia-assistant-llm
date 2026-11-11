@@ -1,6 +1,6 @@
 'use client';
 
-export type WorkflowStepId = 'planning' | 'searching' | 'filtering' | 'generating';
+export type WorkflowStepId = 'planning' | 'searching' | 'filtering' | 'generating' | 'factcheck';
 
 export type WorkflowStepStatus = 'pending' | 'active' | 'done' | 'skipped';
 
@@ -15,6 +15,7 @@ const STEP_LABELS: Record<WorkflowStepId, string> = {
   searching: 'Tool调用',
   filtering: '证据过滤',
   generating: '增强生成',
+  factcheck: '事实复核',
 };
 
 interface AgentWorkflowBarProps {
@@ -86,20 +87,26 @@ export default function AgentWorkflowBar({ steps, visible }: AgentWorkflowBarPro
   );
 }
 
-export function createInitialWorkflow(withLiterature: boolean): WorkflowStepState[] {
-  if (!withLiterature) {
-    return [
-      { id: 'planning', status: 'skipped' },
-      { id: 'searching', status: 'skipped' },
-      { id: 'filtering', status: 'skipped' },
-      { id: 'generating', status: 'pending' },
-    ];
-  }
+export function createInitialWorkflow(
+  withLiterature: boolean,
+  withFactCheck: boolean = true
+): WorkflowStepState[] {
+  const lit: WorkflowStepState[] = withLiterature
+    ? [
+        { id: 'planning', status: 'pending' },
+        { id: 'searching', status: 'pending' },
+        { id: 'filtering', status: 'pending' },
+      ]
+    : [
+        { id: 'planning', status: 'skipped' },
+        { id: 'searching', status: 'skipped' },
+        { id: 'filtering', status: 'skipped' },
+      ];
+
   return [
-    { id: 'planning', status: 'pending' },
-    { id: 'searching', status: 'pending' },
-    { id: 'filtering', status: 'pending' },
+    ...lit,
     { id: 'generating', status: 'pending' },
+    { id: 'factcheck', status: withFactCheck ? 'pending' : 'skipped' },
   ];
 }
 
@@ -111,7 +118,6 @@ export function setWorkflowStep(
 ): WorkflowStepState[] {
   return steps.map((s) => {
     if (s.id !== id) {
-      // mark previous active as done when advancing
       if (status === 'active' && s.status === 'active') {
         return { ...s, status: 'done' as const };
       }
