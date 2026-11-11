@@ -31,8 +31,8 @@ import {
   shouldSkipLiteratureSearch,
 } from '@/lib/query-intent';
 import {
-  extractCitedRefIndices,
   formatNumberedCitations,
+  pruneCitationsToReferenced,
   sanitizeEvidenceMarkers,
 } from '@/lib/citation-utils';
 import { appendCitationsPreserveOrder, enrichCitationSnippets } from '@/lib/citation-quality';
@@ -775,8 +775,8 @@ export default function Home() {
       };
 
       /**
-       * 结束时只旁路挂多媒体；不改正文、不裁/不重排参考文献。
-       * 以前「整理附录」正好撞上复核结束，看起来像复核改了文献列表。
+       * 结束时：按正文引用再收一次连续编号（与 onDone 一致），并旁路挂多媒体。
+       * 补检索若扩了池但正文未引用新篇，这里会裁掉，不会留下空洞编号。
        */
       const citationPoolRef = { current: [] as Citation[] };
       const finalizeAssistantAppendix = () => {
@@ -788,11 +788,9 @@ export default function Home() {
             ? citationPoolRef.current
             : cur.citations || [];
         if (pool.length === 0) return;
+        const pruned = pruneCitationsToReferenced(cur.content || '', pool);
         const usedLinks = new Set(
-          extractCitedRefIndices(cur.content || '')
-            .filter((n) => n <= pool.length)
-            .map((n) => (pool[n - 1]?.link || '').toLowerCase())
-            .filter(Boolean)
+          (pruned.citations || []).map((c) => (c.link || '').toLowerCase()).filter(Boolean)
         );
         const mediaCitations = pool.filter(
           (c) =>
@@ -800,9 +798,12 @@ export default function Home() {
             c.link &&
             !usedLinks.has(c.link.toLowerCase())
         );
+        const nextPool = enrichCitationSnippets(pruned.citations);
+        citationPoolRef.current = nextPool;
         patchAssistant({
           ...cur,
-          ...(pool.length > 0 ? { citations: pool } : { citations: undefined }),
+          content: pruned.content,
+          ...(nextPool.length > 0 ? { citations: nextPool } : { citations: undefined }),
           ...(mediaCitations.length > 0
             ? { mediaCitations }
             : { mediaCitations: undefined }),
@@ -1069,11 +1070,19 @@ export default function Home() {
               const raw = assistantMsgRef.current.content || '';
               let cleaned = sanitizeEvidenceMarkers(raw, literatureCitations.length);
               cleaned = groundCitationMarkers(cleaned, literatureCitations);
-              // 先保留完整检索池编号，供后续补检索/事实复核对照；附录裁剪放到流程末尾
+              // 生成一结束就把「用到的文献」收成连续 1..k，避免定稿停在 [2][3][9]
+              const pruned = pruneCitationsToReferenced(cleaned, literatureCitations);
+              if (pruned.citations.length > 0) {
+                setLitPool(enrichCitationSnippets(pruned.citations));
+              } else {
+                setLitPool([]);
+              }
               patchAssistant({
                 ...assistantMsgRef.current,
-                content: cleaned,
-                ...(literatureCitations.length > 0 ? { citations: literatureCitations } : {}),
+                content: pruned.content,
+                ...(pruned.citations.length > 0
+                  ? { citations: pruned.citations }
+                  : { citations: undefined }),
               });
               setWorkflowSteps((prev) => setWorkflowStep(prev, 'generating', 'done'));
             },

@@ -5,7 +5,6 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChatMessage as ChatMessageType, ChatMode, Citation } from '@/lib/types';
 import { normalizeMarkdownEmphasis } from '@/lib/markdown-normalize';
-import { extractCitedRefIndices } from '@/lib/citation-utils';
 import { openMessagePrintView } from '@/lib/export-conversation';
 import {
   decorateSourceMarkerNodes,
@@ -167,39 +166,14 @@ function CitationItem({ citation, refNumber }: { citation: Citation; refNumber: 
   );
 }
 
-function CitationsSection({
-  citations,
-  content,
-  isStreaming,
-}: {
-  citations: Citation[];
-  content?: string;
-  isStreaming?: boolean;
-}) {
+function CitationsSection({ citations }: { citations: Citation[] }) {
   const [open, setOpen] = useState(false);
 
-  /**
-   * 附录只列正文真正挂了 [参考文献 n] 的条目，编号保持原样（勿重排成 1..k）。
-   * 检索池可以很大，但未挂号的不应塞进「参考文献」——那是「附录多、正文少」的主因。
-   * 正文尚无编号且仍在生成时，才临时展示整池，避免检索阶段一片空白。
-   */
-  const items = useMemo(() => {
-    const used = extractCitedRefIndices(content || '').filter((n) => n <= citations.length);
-    if (used.length > 0) {
-      return used
-        .map((n) => ({ c: citations[n - 1], n }))
-        .filter((x): x is { c: Citation; n: number } => !!x.c);
-    }
-    if (isStreaming) {
-      return citations.map((c, i) => ({ c, n: i + 1 }));
-    }
-    return [] as Array<{ c: Citation; n: number }>;
-  }, [citations, content, isStreaming]);
-
-  const totalCount = items.length;
-  const deepseekN = items.filter((x) => x.c.source === 'deepseek').length;
-  const pubmedN = items.filter((x) => x.c.source === 'pubmed').length;
-  const metasoN = items.filter((x) => x.c.source === 'metaso').length;
+  // 消息里的 citations 在 onDone 已按引用收成连续 1..k
+  const totalCount = citations.length;
+  const deepseekN = citations.filter((c) => c.source === 'deepseek').length;
+  const pubmedN = citations.filter((c) => c.source === 'pubmed').length;
+  const metasoN = citations.filter((c) => c.source === 'metaso').length;
   const parts: string[] = [];
   if (deepseekN) parts.push(`联网:${deepseekN}`);
   if (pubmedN) parts.push(`PubMed:${pubmedN}`);
@@ -223,8 +197,8 @@ function CitationsSection({
       </button>
       {open && (
         <ul className="mt-2 space-y-2">
-          {items.map(({ c, n }) => (
-            <CitationItem key={`${c.link || c.title}-${n}`} citation={c} refNumber={n} />
+          {citations.map((c, idx) => (
+            <CitationItem key={`${c.link || c.title}-${idx + 1}`} citation={c} refNumber={idx + 1} />
           ))}
         </ul>
       )}
@@ -423,11 +397,7 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
 
         {/* Citations — 仅正文实际引用 */}
         {!isUser && aligned.citations && aligned.citations.length > 0 && (
-          <CitationsSection
-            citations={aligned.citations}
-            content={aligned.content}
-            isStreaming={isStreaming}
-          />
+          <CitationsSection citations={aligned.citations} />
         )}
 
         {/* Action buttons */}

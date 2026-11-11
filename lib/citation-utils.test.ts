@@ -116,15 +116,17 @@ describe('pruneCitationsToReferenced', () => {
     assert.deepEqual(extractCitedRefIndices('见[参考文献 3]与[参考文献 1,5]'), [1, 3, 5]);
   });
 
-  it('keeps only used cites without remapping body markers', () => {
+  it('keeps only used cites and remaps body to dense 1..k', () => {
     const body = '风险[参考文献 3]；扩容[参考文献 5]；另见[参考文献 3]';
     const { content, citations, refNumbers } = pruneCitationsToReferenced(body, pool);
     assert.equal(citations.length, 2);
     assert.equal(citations[0].title, 'Paper 3');
     assert.equal(citations[1].title, 'Paper 5');
-    assert.deepEqual(refNumbers, [3, 5]);
-    // 正文编号冻结，避免复核后「文献 5」变成「文献 2」
-    assert.equal(content, body);
+    assert.deepEqual(refNumbers, [1, 2]);
+    assert.equal(content.includes('[参考文献 1]'), true);
+    assert.equal(content.includes('[参考文献 2]'), true);
+    assert.equal(content.includes('[参考文献 3]'), false);
+    assert.equal(content.includes('[参考文献 5]'), false);
   });
 
   it('drops unused appendix when body cites nothing', () => {

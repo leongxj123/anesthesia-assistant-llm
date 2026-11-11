@@ -61,7 +61,7 @@ describe('draft stability through review annotation', () => {
     );
   });
 
-  it('post-generate finalize must not remap [参考文献 9] to [参考文献 2]', () => {
+  it('post-generate prune remaps used refs to dense 1..k (e.g. 1+9 → 1+2)', () => {
     const cleaned = sanitizeEvidenceMarkers(draft, citations.length);
     const issues: FactCheckIssue[] = [
       { quote: 'ASRA', what: '间隔建议需核对', action: '点开文献' },
@@ -70,13 +70,12 @@ describe('draft stability through review annotation', () => {
     assert.equal(isDraftProsePreserved(cleaned, annotated), true);
 
     const pruned = pruneCitationsToReferenced(annotated, citations);
-    assert.equal(draftWithoutAnnotations(pruned.content), cleaned);
-    assert.ok(pruned.content.includes('[参考文献 9]'));
     assert.ok(pruned.content.includes('[参考文献 1]'));
-    assert.deepEqual(pruned.refNumbers, [1, 9]);
-
-    // 结束流程应保留完整检索池，而不是按引用裁成「只剩用到的几条」
-    assert.equal(citations.length, 10);
-    assert.equal(citations[8].title, 'Paper 9');
+    assert.ok(pruned.content.includes('[参考文献 2]'));
+    assert.equal(pruned.content.includes('[参考文献 9]'), false);
+    assert.deepEqual(pruned.refNumbers, [1, 2]);
+    assert.equal(pruned.citations.length, 2);
+    assert.equal(pruned.citations[0].title, 'Paper 1');
+    assert.equal(pruned.citations[1].title, 'Paper 9');
   });
 });

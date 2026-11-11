@@ -2,7 +2,7 @@ import type { ChatMessage, ChatMode, Citation } from './types';
 import { pruneCitationsToReferenced } from './citation-utils';
 import { markdownToHtml } from './markdown-to-html';
 
-/** 导出/打印前：附录只留正文引用；正文编号不重排（与界面一致） */
+/** 导出/打印前：附录只留正文引用，并与正文同步收成连续 1..k */
 function alignedCitations(
   content: string,
   citations?: Citation[]

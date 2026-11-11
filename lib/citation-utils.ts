@@ -120,10 +120,8 @@ export function extractCitedRefIndices(content: string): number[] {
 }
 
 /**
- * 附录只保留正文真正引用的文献。
- * **不重排正文编号**：生成时写的 [参考文献 9] 复核后仍是 9，避免「正文被弄不一样」。
- * 返回的 refNumbers 与 citations 一一对应，供附录展示原编号；点开预览仍须用完整池
- * （citations[n-1]）时请保留原始 pool，或按 refNumbers 回查。
+ * 附录只保留正文真正引用的文献，并重编号为连续 1..k（正文标记同步改写）。
+ * 在「生成结束 onDone」就做，避免定稿长期停在 [2][3][9] 这种空洞编号。
  */
 export function pruneCitationsToReferenced(
   content: string,
@@ -138,11 +136,28 @@ export function pruneCitationsToReferenced(
     return { content: sanitizeCitationMarkers(content, 0), citations: [], refNumbers: [] };
   }
 
-  return {
-    content,
-    citations: used.map((old) => citations[old - 1]),
-    refNumbers: used,
-  };
+  const alreadyDense =
+    used.length === citations.length && used.every((n, i) => n === i + 1);
+  if (alreadyDense) {
+    return { content, citations, refNumbers: used };
+  }
+
+  const oldToNew = new Map<number, number>();
+  used.forEach((old, i) => oldToNew.set(old, i + 1));
+  const pruned = used.map((old) => citations[old - 1]);
+  const refNumbers = pruned.map((_, i) => i + 1);
+
+  const remapped = content.replace(/\[参考文献\s*([^\]]*)\]/g, (_full, inner: string) => {
+    const nums = String(inner)
+      .split(/[,，、\s]+/)
+      .map((s) => parseInt(s.trim(), 10))
+      .filter((n) => Number.isFinite(n) && oldToNew.has(n));
+    const next = [...new Set(nums.map((n) => oldToNew.get(n)!))].sort((a, b) => a - b);
+    if (next.length === 0) return '';
+    return `[参考文献 ${next.join(',')}]`;
+  });
+
+  return { content: remapped, citations: pruned, refNumbers };
 }
 
 /**
