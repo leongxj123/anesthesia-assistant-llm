@@ -5,7 +5,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChatMessage as ChatMessageType, ChatMode, Citation } from '@/lib/types';
 import { normalizeMarkdownEmphasis } from '@/lib/markdown-normalize';
-import { pruneCitationsToReferenced } from '@/lib/citation-utils';
+import { extractCitedRefIndices, pruneCitationsToReferenced } from '@/lib/citation-utils';
 import { openMessagePrintView } from '@/lib/export-conversation';
 import {
   decorateSourceMarkerNodes,
@@ -114,14 +114,14 @@ function ExportPDFButton({ content, citations }: { content: string; citations?: 
   );
 }
 
-function CitationItem({ citation, index }: { citation: Citation; index: number }) {
+function CitationItem({ citation, refNumber }: { citation: Citation; refNumber: number }) {
   const isPubMed = citation.source === 'pubmed';
   const isMetaso = citation.source === 'metaso';
   const isDeepseek = citation.source === 'deepseek';
 
   return (
     <li className="flex items-start gap-2 text-xs text-slate-500 dark:text-slate-400">
-      <span className="mt-px shrink-0 text-slate-400 dark:text-slate-500">[{index + 1}]</span>
+      <span className="mt-px shrink-0 text-slate-400 dark:text-slate-500">[{refNumber}]</span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 flex-wrap">
           {isPubMed && (
@@ -167,17 +167,33 @@ function CitationItem({ citation, index }: { citation: Citation; index: number }
   );
 }
 
-function CitationsSection({ citations }: { citations: Citation[] }) {
+function CitationsSection({
+  citations,
+  content,
+}: {
+  citations: Citation[];
+  /** 按正文实际引用筛选附录，编号与正文 [参考文献 n] 一致 */
+  content?: string;
+}) {
   const [open, setOpen] = useState(false);
 
-  const totalCount = citations.length;
-  const deepseekN = citations.filter((c) => c.source === 'deepseek').length;
-  const pubmedN = citations.filter((c) => c.source === 'pubmed').length;
-  const metasoN = citations.filter((c) => c.source === 'metaso').length;
+  const pruned = content
+    ? pruneCitationsToReferenced(content, citations)
+    : { citations, refNumbers: citations.map((_, i) => i + 1) };
+  const items = pruned.citations.map((c, i) => ({
+    c,
+    n: pruned.refNumbers[i] ?? i + 1,
+  }));
+  const totalCount = items.length;
+  const deepseekN = items.filter((x) => x.c.source === 'deepseek').length;
+  const pubmedN = items.filter((x) => x.c.source === 'pubmed').length;
+  const metasoN = items.filter((x) => x.c.source === 'metaso').length;
   const parts: string[] = [];
   if (deepseekN) parts.push(`联网:${deepseekN}`);
   if (pubmedN) parts.push(`PubMed:${pubmedN}`);
   if (metasoN) parts.push(`秘塔:${metasoN}`);
+
+  if (totalCount === 0) return null;
 
   return (
     <div className="mt-2 border-t border-slate-200 pt-2 dark:border-slate-700">
@@ -195,8 +211,8 @@ function CitationsSection({ citations }: { citations: Citation[] }) {
       </button>
       {open && (
         <ul className="mt-2 space-y-2">
-          {citations.map((c, idx) => (
-            <CitationItem key={`${c.link || c.title}-${idx}`} citation={c} index={idx} />
+          {items.map(({ c, n }) => (
+            <CitationItem key={`${c.link || c.title}-${n}`} citation={c} refNumber={n} />
           ))}
         </ul>
       )}
@@ -210,15 +226,20 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
   const isUser = message.role === 'user';
 
   const aligned = useMemo(() => {
-    // 流式生成中保留完整检索池编号；结束后再按正文实际引用裁剪附录
-    if (isUser || isStreaming || !message.citations?.length) {
+    // 正文编号冻结：展示层不得 remap [参考文献 n]。附录按引用筛选，预览仍用完整池下标。
+    if (isUser || !message.citations?.length) {
       return { content: message.content, citations: message.citations };
     }
-    const pruned = pruneCitationsToReferenced(message.content, message.citations);
-    return {
-      content: pruned.content,
-      citations: pruned.citations.length > 0 ? pruned.citations : undefined,
-    };
+    if (isStreaming) {
+      return { content: message.content, citations: message.citations };
+    }
+    const used = extractCitedRefIndices(message.content || '').filter(
+      (n) => n <= message.citations!.length
+    );
+    if (used.length === 0) {
+      return { content: message.content, citations: undefined };
+    }
+    return { content: message.content, citations: message.citations };
   }, [isUser, isStreaming, message.content, message.citations]);
 
   const mediaCitations = useMemo(() => {
@@ -402,7 +423,7 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
 
         {/* Citations — 仅正文实际引用 */}
         {!isUser && aligned.citations && aligned.citations.length > 0 && (
-          <CitationsSection citations={aligned.citations} />
+          <CitationsSection citations={aligned.citations} content={aligned.content} />
         )}
 
         {/* Action buttons */}

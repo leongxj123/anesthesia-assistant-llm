@@ -99,7 +99,7 @@ export default function AgentWorkflowBar({ steps, visible }: AgentWorkflowBarPro
 export function createInitialWorkflow(
   withLiterature: boolean,
   withFactCheck: boolean = true,
-  /** 对无据主张补检索后写回正文依据（需联网开且开启复核） */
+  /** 对无据主张补检索扩文献池（不改写正文；需联网开且开启复核） */
   withGapSearch: boolean = false
 ): WorkflowStepState[] {
   const lit: WorkflowStepState[] = withLiterature

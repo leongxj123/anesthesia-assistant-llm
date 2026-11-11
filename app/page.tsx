@@ -33,21 +33,19 @@ import {
 import {
   extractCitedRefIndices,
   formatNumberedCitations,
-  pruneCitationsToReferenced,
   sanitizeEvidenceMarkers,
+  trimCitationPoolToMaxReferenced,
 } from '@/lib/citation-utils';
 import { appendCitationsPreserveOrder } from '@/lib/citation-quality';
 import { groundCitationMarkers } from '@/lib/citation-grounding';
+import { isDraftProsePreserved } from '@/lib/draft-stability';
 import {
   annotateFactCheckIssues,
-  buildEvidenceAlignMessages,
   buildFactCheckMessages,
   buildGapExtractMessages,
   buildGapSearchAgentInput,
-  parseEvidenceAlignResponse,
   parseFactCheckResponse,
   parseGapSearchResponse,
-  type EvidenceGap,
 } from '@/lib/reply-fact-check';
 import { buildApiMessages } from '@/lib/build-api-messages';
 import { runSearchAgent } from '@/lib/run-search-agent';
@@ -776,23 +774,25 @@ export default function Home() {
             ? citationPoolRef.current
             : cur.citations || [];
         if (pool.length === 0) return;
+        // 只清洗标记；禁止 prune 重排正文编号（否则复核结束「文献 9」会变成「文献 2」）
         const cleaned = sanitizeEvidenceMarkers(cur.content || '', pool.length);
-        const pruned = pruneCitationsToReferenced(cleaned, pool);
-        const keptLinks = new Set(
-          (pruned.citations || []).map((c) => (c.link || '').toLowerCase())
+        const keptPool = trimCitationPoolToMaxReferenced(cleaned, pool);
+        const usedLinks = new Set(
+          extractCitedRefIndices(cleaned)
+            .filter((n) => n <= pool.length)
+            .map((n) => (pool[n - 1]?.link || '').toLowerCase())
+            .filter(Boolean)
         );
         const mediaCitations = pool.filter(
           (c) =>
             (c.metasoScope === 'image' || c.metasoScope === 'video') &&
             c.link &&
-            !keptLinks.has(c.link.toLowerCase())
+            !usedLinks.has(c.link.toLowerCase())
         );
         patchAssistant({
           ...cur,
-          content: pruned.content,
-          ...(pruned.citations.length > 0
-            ? { citations: pruned.citations }
-            : { citations: undefined }),
+          content: cleaned,
+          ...(keptPool.length > 0 ? { citations: keptPool } : { citations: undefined }),
           ...(mediaCitations.length > 0
             ? { mediaCitations }
             : { mediaCitations: undefined }),
@@ -1091,7 +1091,7 @@ export default function Home() {
           return;
         }
 
-        // 回复前：无据主张先补检索 → 立刻按摘录把依据写进正文 → 复核只划线（不改正文）
+        // 回复前：无据主张只补检索扩池；复核只在冻结草稿上本地划线（绝不改写正文）
         let draft = assistantMsgRef.current.content || '';
         const canFactCheck =
           factCheckOn &&
@@ -1114,7 +1114,6 @@ export default function Home() {
         };
 
         let didGapSearch = false;
-        let scannedGaps: EvidenceGap[] = [];
 
         if (canFactCheck && gapSearchOn) {
           setWorkflowVisible(true);
@@ -1143,7 +1142,6 @@ export default function Home() {
             if (gapRes.ok) {
               const gapData = (await gapRes.json()) as { content?: string };
               const { queries, gaps } = parseGapSearchResponse(gapData.content || '');
-              scannedGaps = gaps;
               if (queries.length > 0) {
                 setWorkflowSteps((prev) =>
                   setWorkflowStep(prev, 'gapsearch', 'active', `补检索 ${queries.length} 条`)
@@ -1217,83 +1215,13 @@ export default function Home() {
           setWorkflowSteps((prev) => setWorkflowStep(prev, 'gapsearch', 'skipped'));
         }
 
-        // 补检完成后立刻写依据进正文（不把改正文拖到复核）
+        // 补检只追加文献池，绝不重写草稿正文（改写是正文被「弄不一样」的主因）
         if (canFactCheck && didGapSearch && stillOnThisConv() && assistantMsgRef.current) {
-          setWorkflowVisible(true);
-          setWorkflowSteps((prev) =>
-            setWorkflowStep(prev, 'generating', 'active', '按摘录写入依据')
-          );
-          try {
-            const alignRes = await fetch('/api/fact-check', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(
-                buildVerifyBody(
-                  buildEvidenceAlignMessages({
-                    draft,
-                    citations: literatureCitations,
-                    patientInfo: patientInfoText || undefined,
-                    gaps: scannedGaps,
-                  })
-                )
-              ),
-              signal,
-            });
-
-            if (signal.aborted) {
-              markStopped();
-              return;
-            }
-
-            if (alignRes.ok) {
-              const alignData = (await alignRes.json()) as { content?: string };
-              const aligned = parseEvidenceAlignResponse(alignData.content || '', draft);
-              const beforeRefs = extractCitedRefIndices(draft).length;
-              const afterRefs = extractCitedRefIndices(aligned).length;
-              // 对齐稿若丢掉过多既有引用则回退；允许引用数略降（补检后重挂编号）
-              const keepAligned =
-                aligned !== draft &&
-                (beforeRefs === 0 ||
-                  afterRefs >= beforeRefs ||
-                  afterRefs >= Math.max(1, beforeRefs - 2) ||
-                  afterRefs >= Math.ceil(beforeRefs * 0.6));
-              let cleaned = sanitizeEvidenceMarkers(
-                keepAligned ? aligned : draft,
-                literatureCitations.length
-              );
-              if (keepAligned) {
-                cleaned = groundCitationMarkers(cleaned, literatureCitations);
-              }
-              draft = cleaned;
-              patchAssistant({
-                ...assistantMsgRef.current,
-                content: cleaned,
-                ...(literatureCitations.length > 0 ? { citations: literatureCitations } : {}),
-              });
-              setWorkflowSteps((prev) =>
-                setWorkflowStep(
-                  prev,
-                  'generating',
-                  'done',
-                  keepAligned ? '依据已写入正文' : '保留原稿引用'
-                )
-              );
-            } else {
-              console.warn('[EvidenceAlign]', alignRes.status);
-              setWorkflowSteps((prev) =>
-                setWorkflowStep(prev, 'generating', 'done', '依据对齐跳过')
-              );
-            }
-          } catch (alignErr) {
-            if (alignErr instanceof Error && alignErr.name === 'AbortError') {
-              markStopped();
-              return;
-            }
-            console.warn('[EvidenceAlign]', alignErr);
-            setWorkflowSteps((prev) =>
-              setWorkflowStep(prev, 'generating', 'done', '依据对齐跳过')
-            );
-          }
+          patchAssistant({
+            ...assistantMsgRef.current,
+            content: draft,
+            ...(literatureCitations.length > 0 ? { citations: literatureCitations } : {}),
+          });
         }
 
         if (canFactCheck) {
@@ -1326,17 +1254,19 @@ export default function Home() {
 
             if (fcRes.ok) {
               const fcData = (await fcRes.json()) as { content?: string; error?: string };
-              // LLM 只报问题；客户端用关键数字/短语在原文定位划线（不改正文）
+              // LLM 只报问题；客户端用关键数字/短语在冻结草稿上划线（禁止再次 sanitize/改写）
               const parsed = parseFactCheckResponse(fcData.content || '', draft);
-              const cleaned = sanitizeEvidenceMarkers(draft, literatureCitations.length);
-              const annotated = annotateFactCheckIssues(cleaned, parsed.issues);
+              const annotated = annotateFactCheckIssues(draft, parsed.issues);
+              const content = isDraftProsePreserved(draft, annotated.content)
+                ? annotated.content
+                : draft;
               const issues = parsed.issues.map((issue, i) => ({
                 ...issue,
                 quote: annotated.resolvedQuotes[i] || issue.quote,
               }));
               patchAssistant({
                 ...assistantMsgRef.current,
-                content: annotated.content,
+                content,
                 factCheck: {
                   status: parsed.status,
                   issues,

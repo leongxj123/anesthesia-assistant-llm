@@ -117,40 +117,43 @@ export function extractCitedRefIndices(content: string): number[] {
 }
 
 /**
- * 附录只保留正文真正引用的文献，并重编号为连续 1..k（与正文标记同步）。
- * 检索池可以很大，但未引用的条目不应出现在导出/消息附录里。
+ * 附录只保留正文真正引用的文献。
+ * **不重排正文编号**：生成时写的 [参考文献 9] 复核后仍是 9，避免「正文被弄不一样」。
+ * 返回的 refNumbers 与 citations 一一对应，供附录展示原编号；点开预览仍须用完整池
+ * （citations[n-1]）时请保留原始 pool，或按 refNumbers 回查。
  */
 export function pruneCitationsToReferenced(
   content: string,
   citations: Citation[]
-): { content: string; citations: Citation[] } {
+): { content: string; citations: Citation[]; refNumbers: number[] } {
   if (!citations.length) {
-    return { content: sanitizeCitationMarkers(content, 0), citations: [] };
+    return { content: sanitizeCitationMarkers(content, 0), citations: [], refNumbers: [] };
   }
 
   const used = extractCitedRefIndices(content).filter((n) => n <= citations.length);
   if (used.length === 0) {
-    return { content: sanitizeCitationMarkers(content, 0), citations: [] };
-  }
-  if (used.length === citations.length) {
-    return { content, citations };
+    return { content: sanitizeCitationMarkers(content, 0), citations: [], refNumbers: [] };
   }
 
-  const oldToNew = new Map<number, number>();
-  used.forEach((old, i) => oldToNew.set(old, i + 1));
-  const pruned = used.map((old) => citations[old - 1]);
+  return {
+    content,
+    citations: used.map((old) => citations[old - 1]),
+    refNumbers: used,
+  };
+}
 
-  const remapped = content.replace(/\[参考文献\s*([^\]]*)\]/g, (_full, inner: string) => {
-    const nums = String(inner)
-      .split(/[,，、\s]+/)
-      .map((s) => parseInt(s.trim(), 10))
-      .filter((n) => Number.isFinite(n) && oldToNew.has(n));
-    const next = [...new Set(nums.map((n) => oldToNew.get(n)!))].sort((a, b) => a - b);
-    if (next.length === 0) return '';
-    return `[参考文献 ${next.join(',')}]`;
-  });
-
-  return { content: remapped, citations: pruned };
+/**
+ * 为点开预览保留稳定下标：截到正文用到的最大编号（citations[n-1] 仍对应 [参考文献 n]）。
+ * 未引用的中间项仍留在数组里，附录展示请再用 pruneCitationsToReferenced / extractCitedRefIndices。
+ */
+export function trimCitationPoolToMaxReferenced(
+  content: string,
+  pool: Citation[]
+): Citation[] {
+  if (!pool.length) return [];
+  const used = extractCitedRefIndices(content).filter((n) => n <= pool.length);
+  if (used.length === 0) return [];
+  return pool.slice(0, Math.max(...used));
 }
 
 function simplifyLatexFragment(inner: string): string {

@@ -37,7 +37,7 @@ describe('buildConversationMarkdown', () => {
     assert.equal(md.includes('ACC/AHA guideline'), true);
   });
 
-  it('drops unused citations from appendix and remaps body refs', () => {
+  it('drops unused citations from appendix but keeps original body ref numbers', () => {
     const md = buildConversationMarkdown({
       title: '嗜铬',
       mode: 'consultation',
@@ -61,9 +61,10 @@ describe('buildConversationMarkdown', () => {
         },
       ],
     });
-    assert.equal(md.includes('[参考文献 1]'), true);
-    assert.equal(md.includes('[参考文献 2]'), true);
-    assert.equal(md.includes('[参考文献 12]'), false);
+    assert.equal(md.includes('[参考文献 3]'), true);
+    assert.equal(md.includes('[参考文献 12]'), true);
+    assert.equal(md.includes('3. **[PubMed]**'), true);
+    assert.equal(md.includes('12. **[PubMed]**'), true);
     assert.equal(md.includes('Paper-3-title'), true);
     assert.equal(md.includes('Paper-12-title'), true);
     assert.equal(md.includes('Paper-1-title'), false);

@@ -2,16 +2,17 @@ import type { ChatMessage, ChatMode, Citation } from './types';
 import { pruneCitationsToReferenced } from './citation-utils';
 import { markdownToHtml } from './markdown-to-html';
 
-/** 导出/打印前：与聊天一致，只按正文实际引用裁剪附录（不再二次 grounding，避免导出比界面少引用） */
+/** 导出/打印前：附录只留正文引用；正文编号不重排（与界面一致） */
 function alignedCitations(
   content: string,
   citations?: Citation[]
-): { content: string; citations?: Citation[] } {
+): { content: string; citations?: Citation[]; refNumbers?: number[] } {
   if (!citations?.length) return { content, citations };
   const pruned = pruneCitationsToReferenced(content, citations);
   return {
     content: pruned.content,
     citations: pruned.citations.length > 0 ? pruned.citations : undefined,
+    refNumbers: pruned.refNumbers.length > 0 ? pruned.refNumbers : undefined,
   };
 }
 
@@ -23,9 +24,10 @@ function formatTime(ts: number): string {
   }
 }
 
-function formatCitationsMarkdown(citations?: Citation[]): string {
+function formatCitationsMarkdown(citations?: Citation[], refNumbers?: number[]): string {
   if (!citations?.length) return '';
   const lines = citations.map((c, i) => {
+    const n = refNumbers?.[i] ?? i + 1;
     const src =
       c.source === 'pubmed'
         ? 'PubMed'
@@ -42,7 +44,7 @@ function formatCitationsMarkdown(citations?: Citation[]): string {
             : '其他';
     const meta = [c.journal, c.date, c.pmid ? `PMID:${c.pmid}` : ''].filter(Boolean).join(' · ');
     const title = c.link ? `[${c.title}](${c.link})` : c.title;
-    return `${i + 1}. **[${src}]** ${title}${meta ? `（${meta}）` : ''}`;
+    return `${n}. **[${src}]** ${title}${meta ? `（${meta}）` : ''}`;
   });
   return `\n\n**参考文献**\n\n${lines.join('\n')}`;
 }
@@ -68,17 +70,18 @@ function sourceBadge(c: Pick<Citation, 'source' | 'metasoScope'>): string {
   return '';
 }
 
-function citationsToHtml(citations?: Citation[]): string {
+function citationsToHtml(citations?: Citation[], refNumbers?: number[]): string {
   if (!citations?.length) return '';
   const items = citations
-    .map((c) => {
+    .map((c, i) => {
+      const n = refNumbers?.[i] ?? i + 1;
       const meta = [c.authors?.slice(0, 3).join(', '), c.journal, c.date, c.pmid ? `PMID:${c.pmid}` : '']
         .filter(Boolean)
         .join(' · ');
       const title = c.link
         ? `<a href="${escapeHtml(c.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.title)}</a>`
         : escapeHtml(c.title);
-      return `<li>${sourceBadge(c)}${title}${meta ? `<div class="cite-meta">${escapeHtml(meta)}</div>` : ''}</li>`;
+      return `<li value="${n}"><span class="cite-num">[${n}]</span> ${sourceBadge(c)}${title}${meta ? `<div class="cite-meta">${escapeHtml(meta)}</div>` : ''}</li>`;
     })
     .join('');
   return `<div class="citations"><h3>参考文献</h3><ol>${items}</ol></div>`;
@@ -129,7 +132,7 @@ export function buildConversationMarkdown(options: {
         aligned.content,
         imgNote,
         reasoning,
-        formatCitationsMarkdown(aligned.citations),
+        formatCitationsMarkdown(aligned.citations, aligned.refNumbers),
         '',
         '---',
         '',
@@ -305,7 +308,7 @@ export function buildConversationPrintHtml(options: {
   <div class="turn-body">${bodyHtml}</div>
   ${imgNote}
   ${reasoning}
-  ${citationsToHtml(aligned.citations)}
+  ${citationsToHtml(aligned.citations, aligned.refNumbers)}
 </section>`;
     })
     .join('\n');
@@ -378,7 +381,7 @@ export function buildMessagePrintHtml(options: {
 </head>
 <body>
 <header class="doc-header"><h1>${title}</h1></header>
-<main><div class="turn-body">${body}</div>${citationsToHtml(aligned.citations)}</main>
+<main><div class="turn-body">${body}</div>${citationsToHtml(aligned.citations, aligned.refNumbers)}</main>
 <footer class="doc-footer">由麻醉科会诊助手生成 · ${escapeHtml(new Date().toLocaleDateString('zh-CN'))}</footer>
 </body>
 </html>`;

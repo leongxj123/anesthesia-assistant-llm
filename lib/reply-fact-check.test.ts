@@ -3,17 +3,16 @@ import { describe, it } from 'node:test';
 import {
   annotateFactCheckIssues,
   applyFactCheckUnderlines,
-  buildEvidenceAlignMessages,
   buildFactCheckMessages,
   buildGapExtractMessages,
   buildGapSearchAgentInput,
   extractLocateCandidates,
   locateIssueSpan,
-  parseEvidenceAlignResponse,
   parseFactCheckResponse,
   parseGapSearchResponse,
   unmatchedFactCheckIssues,
 } from './reply-fact-check';
+import { isDraftProsePreserved } from './draft-stability';
 
 describe('parseFactCheckResponse', () => {
   it('parses ok json', () => {
@@ -56,6 +55,7 @@ describe('locateIssueSpan / annotateFactCheckIssues', () => {
       action: '核对摘录',
     });
     assert.ok(span);
+    assert.ok(body.includes(span!));
     assert.ok(span!.includes('24%'));
   });
 
@@ -66,18 +66,20 @@ describe('locateIssueSpan / annotateFactCheckIssues', () => {
       action: '改为证据不足',
     });
     assert.ok(span);
+    assert.ok(body.includes(span!));
     assert.ok(/24/.test(span!));
   });
 
-  it('annotates locally without rewriting surrounding text', () => {
+  it('annotates with exact substrings only (prose preserved)', () => {
     const { content, resolvedQuotes } = annotateFactCheckIssues(body, [
       { quote: '43%', what: '低血糖发生率无据', action: '核对' },
       { quote: '<120/80', what: '血压目标未核实', action: '核对共识' },
     ]);
-    assert.equal(content.includes('⟪'), true);
+    assert.equal(isDraftProsePreserved(body, content), true);
     assert.equal(resolvedQuotes.filter(Boolean).length, 2);
-    assert.equal(content.includes('嗜铬细胞瘤未充分'), true);
-    assert.equal((content.match(/⟪/g) || []).length, 2);
+    for (const q of resolvedQuotes) {
+      if (q) assert.equal(body.includes(q), true);
+    }
   });
 
   it('underlines only first occurrence of a span', () => {
@@ -85,6 +87,7 @@ describe('locateIssueSpan / annotateFactCheckIssues', () => {
     const out = applyFactCheckUnderlines(text, [
       { quote: '华法林5天', what: '时窗', action: '核对' },
     ]);
+    assert.equal(isDraftProsePreserved(text, out), true);
     assert.equal((out.match(/⟪华法林5天⟫/g) || []).length, 1);
   });
 
@@ -93,6 +96,19 @@ describe('locateIssueSpan / annotateFactCheckIssues', () => {
       { quote: '[参考文献 1]', what: '假引用', action: '删除' },
     ]);
     assert.equal(out.includes('⟪'), false);
+    assert.equal(out, '见[参考文献 1]');
+  });
+
+  it('does not invent span text by stripping markers mid-clause', () => {
+    const text = '死亡率24%~50%[参考文献 1]，规范后改善。';
+    const span = locateIssueSpan(text, {
+      quote: '24%~50%',
+      what: '死亡率',
+      action: '核对',
+    });
+    assert.ok(span);
+    assert.equal(text.includes(span!), true);
+    assert.equal(/参考文献/.test(span!), false);
   });
 });
 
@@ -166,7 +182,7 @@ describe('buildGapSearchAgentInput', () => {
 });
 
 describe('buildFactCheckMessages', () => {
-  it('includes patient, cites, and Skill-as-valid-source note', () => {
+  it('includes patient, cites, and no-rewrite note', () => {
     const msgs = buildFactCheckMessages({
       draft: '会诊意见…',
       patientInfo: '68岁 COPD',
@@ -175,42 +191,9 @@ describe('buildFactCheckMessages', () => {
       didGapSearch: true,
     });
     assert.equal(msgs[0].role, 'system');
-    assert.equal(msgs[1].role, 'user');
     const user = String(msgs[1].content);
     assert.ok(user.includes('68岁'));
     assert.ok(user.includes('[1]'));
-    assert.ok(user.includes('补检索') || user.includes('补充'));
-    assert.ok(String(msgs[0].content).includes('不改写') || String(msgs[0].content).includes('编号文献'));
-  });
-});
-
-describe('buildEvidenceAlignMessages', () => {
-  it('includes draft, cites, and gaps', () => {
-    const msgs = buildEvidenceAlignMessages({
-      draft: '扩容达标[来源: 证据不足/未核实]',
-      citations: [
-        {
-          title: 'Volume expansion in pheo',
-          link: 'https://ex.com/1',
-          source: 'pubmed',
-          snippet: 'volume expansion preoperative',
-        },
-      ],
-      gaps: [{ claim: '扩容达标', query: 'pheo volume expansion' }],
-    });
-    assert.equal(msgs[0].role, 'system');
-    const user = String(msgs[1].content);
-    assert.ok(user.includes('扩容达标'));
-    assert.ok(user.includes('[1]'));
-    assert.ok(user.includes('pheo volume'));
-  });
-});
-
-describe('parseEvidenceAlignResponse', () => {
-  it('returns markdown body and falls back when too short', () => {
-    const draft = 'A'.repeat(200);
-    assert.equal(parseEvidenceAlignResponse('短', draft), draft);
-    const ok = parseEvidenceAlignResponse('```md\n' + 'B'.repeat(120) + '\n```', draft);
-    assert.equal(ok, 'B'.repeat(120));
+    assert.ok(user.includes('未改写') || String(msgs[0].content).includes('不改写'));
   });
 });

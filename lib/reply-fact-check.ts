@@ -168,73 +168,6 @@ export function buildGapSearchAgentInput(options: {
   return lines.join('\n');
 }
 
-/** 补检索后：把可核对依据写进正文（在事实复核之前完成，不把改正文留给复核） */
-export const EVIDENCE_ALIGN_SYSTEM = `你是麻醉科会诊意见的「依据对齐写手」。
-
-任务：在保留原有临床结构与建议的前提下，把依据写进正文。用户必须能在对应文献的「可核对摘录/标题」里找到主张中的关键数字或明确表述。
-
-硬规则：
-1. 只输出完整会诊正文（Markdown），不要 JSON，不要前言后语或过程说明。
-2. 不要大幅改写临床路径；优先改「依据」层与来源标记。
-3. \`[参考文献 k]\` 仅当主张能在该条可核对摘录或标题中对上；对不上禁止挂编号。
-4. Skill/常规路径标 \`[来源: Skill/内置知识（未核对最新版）]\`。
-5. 既非 Skill 也非摘录支撑的确定数字 → \`[来源: 证据不足/未核实]\` 或写「请核对说明书/指南」。
-6. 禁止编造文献、剂量、指南年份；禁止标「专家经验」。
-7. 一条结论通常 0～2 个编号；k 必须在本轮编号列表内。`;
-
-export function buildEvidenceAlignMessages(options: {
-  draft: string;
-  citations: Citation[];
-  patientInfo?: string;
-  gaps?: EvidenceGap[];
-}): ApiMessage[] {
-  const { draft, citations, patientInfo, gaps = [] } = options;
-  const parts: string[] = [];
-  parts.push(
-    [
-      '[任务] 已对草稿中的无据主张做过补充联网检索。',
-      '请把能核对的主张挂上 [参考文献 k]；摘录对不上的不要硬挂；',
-      'Skill 标 Skill；仍无据的确定数字降为「证据不足/未核实」。',
-      '输出完整正文。',
-    ].join('')
-  );
-  if (patientInfo?.trim()) {
-    parts.push(`[患者信息]\n${patientInfo.trim().slice(0, 1500)}`);
-  }
-  if (gaps.length > 0) {
-    parts.push(
-      `[本轮曾扫描的缺口主张]\n${gaps
-        .map((g, i) => `${i + 1}. ${g.claim}${g.query ? `（检索：${g.query}）` : ''}`)
-        .join('\n')}`
-    );
-  }
-  if (citations.length > 0) {
-    parts.push(
-      `[可核对的编号文献]（仅允许引用 1–${citations.length}）\n${formatNumberedCitations(citations)}`
-    );
-  } else {
-    parts.push('[可核对的编号文献]\n（无。禁止任何 [参考文献 k]。）');
-  }
-  parts.push(`[待对齐草稿]\n${draft.slice(0, 12000)}`);
-  parts.push('请输出依据已对齐的完整正文（仅 Markdown 正文）。');
-  return [
-    { role: 'system', content: EVIDENCE_ALIGN_SYSTEM },
-    { role: 'user', content: parts.join('\n\n') },
-  ];
-}
-
-/** 解析依据对齐写手的全文输出；过短或空则回退草稿 */
-export function parseEvidenceAlignResponse(raw: string, fallback: string): string {
-  if (!raw?.trim()) return fallback;
-  let text = raw.trim();
-  const fenced = text.match(/```(?:markdown|md)?\s*([\s\S]*?)```/i);
-  if (fenced) text = fenced[1].trim();
-  // 去掉偶发的「好的，以下是…」前言
-  text = text.replace(/^(?:好的[，,]?|以下是|修订后的?(?:正文|会诊意见)[：:]?\s*)+/i, '').trim();
-  if (text.length < Math.min(80, Math.floor(fallback.length * 0.35))) return fallback;
-  return text;
-}
-
 export function buildFactCheckMessages(options: {
   draft: string;
   patientInfo?: string;
@@ -251,9 +184,9 @@ export function buildFactCheckMessages(options: {
       '[依据三选一 · 只审阅不改写]',
       'A 患者信息 / B 编号文献 / C Skill内置知识。',
       didGapSearch
-        ? '本轮已补检索并把可核对依据写进正文：若 B 已能支撑则不要列为问题；仍无据才写入 issues。'
+        ? '本轮已对缺口做过补充联网检索（文献池已扩大，正文未改写）：若 B 已能支撑则不要列为问题；仍无据才写入 issues。'
         : '已正确标注的 Skill 内容不要列为问题。',
-      '禁止输出改写后的全文（依据应已在生成/对齐阶段写好）；只给 quote + what + action。',
+      '禁止输出改写后的全文；系统只在原稿上本地划线。只给 quote + what + action。',
     ].join('')
   );
 
@@ -335,14 +268,17 @@ function hasSourceMarker(text: string): boolean {
   return SOURCE_MARK_IN_TEXT.test(text);
 }
 
-/** 把命中位置扩成短句（去掉来源标记），供划线展示 */
+/**
+ * 把命中位置扩成短句。必须返回 content 的**逐字子串**（禁止 strip/改空格），
+ * 否则后续 replace 会对不上或误改正文。
+ */
 export function expandSpanAround(
   content: string,
   index: number,
   hitLen: number,
   maxLen = 48
 ): string {
-  if (index < 0 || index >= content.length) return '';
+  if (index < 0 || index >= content.length || hitLen <= 0) return '';
   const before = content.slice(0, index);
   const after = content.slice(index + hitLen);
   const boundaryBefore = Math.max(
@@ -359,18 +295,17 @@ export function expandSpanAround(
     afterBoundary >= 0
       ? index + hitLen + afterBoundary
       : Math.min(content.length, index + hitLen + 24);
-  // 控制长度：过长则夹住命中点
   if (end - start > maxLen) {
     const pad = Math.floor((maxLen - hitLen) / 2);
-    start = Math.max(start, index - Math.max(4, pad));
-    end = Math.min(end, start + maxLen);
+    start = Math.max(0, index - Math.max(4, pad));
+    end = Math.min(content.length, Math.max(index + hitLen, start + maxLen));
   }
-  return content
-    .slice(start, end)
-    .replace(/\[(?:参考文献\s*[^\]]+|来源\s*[:：][^\]]+)\]/g, '')
-    .replace(/⟪|⟫/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const span = content.slice(start, end);
+  // 扩到含来源徽章时，退回精确命中，避免划线包住 [参考文献] 造成嵌套/错位
+  if (hasSourceMarker(span)) {
+    return content.slice(index, index + hitLen);
+  }
+  return span;
 }
 
 function normalizeForLooseMatch(s: string): string {
@@ -401,7 +336,9 @@ export function extractLocateCandidates(issue: FactCheckIssue): string[] {
   const cn = blob.match(/[\u4e00-\u9fa5]{3,12}/g) || [];
   for (const t of cn) {
     if (
-      !/^(问题|建议|改为|删除|请核对|证据不足|未核实|无据|缺乏|文献|来源|草稿|正文)/.test(t)
+      !/^(问题|建议|改为|删除|请核对|证据不足|未核实|无据|缺乏|文献|来源|草稿|正文|参考文献)/.test(
+        t
+      )
     ) {
       out.push(t);
     }
@@ -415,30 +352,29 @@ export function extractLocateCandidates(issue: FactCheckIssue): string[] {
  */
 export function locateIssueSpan(content: string, issue: FactCheckIssue): string | null {
   if (!content?.trim()) return null;
-  const plain = content.replace(/⟪|⟫/g, '');
+  // 必须在真实正文上定位；返回值必须是 content 的子串
   const quote = (issue.quote || '').trim();
-  if (quote.length >= 4 && !hasSourceMarker(quote) && plain.includes(quote)) {
-    return quote.length > 56 ? quote.slice(0, 56) : quote;
+  if (quote.length >= 4 && !hasSourceMarker(quote)) {
+    const qIdx = indexOutsideSourceMarkers(content, quote);
+    if (qIdx >= 0) {
+      return quote.length > 56 ? content.slice(qIdx, qIdx + 56) : quote;
+    }
   }
 
   const candidates = extractLocateCandidates(issue);
-  const normPlain = normalizeForLooseMatch(plain);
 
   for (const cand of candidates) {
     if (cand.length < 2) continue;
     if (hasSourceMarker(cand)) continue;
-    // 精确子串
-    const idx = plain.indexOf(cand);
+    // 精确子串（命中点不能落在 [参考文献]/[来源:] 标记内部）
+    const idx = indexOutsideSourceMarkers(content, cand);
     if (idx >= 0) {
-      const span = expandSpanAround(plain, idx, cand.length);
-      if (span.length >= 2) return span;
+      const span = cand.length >= 8 ? cand : expandSpanAround(content, idx, cand.length);
+      if (span.length >= 2 && content.includes(span) && !hasSourceMarker(span)) return span;
     }
-    // 宽松：忽略空白/~ 变体
+    // 宽松：原文里用正则抓到的 m[0] 仍是原文子串
     const normCand = normalizeForLooseMatch(cand);
     if (normCand.length < 2) continue;
-    const nIdx = normPlain.indexOf(normCand);
-    if (nIdx < 0) continue;
-    // 用正则在原文找近似片段（数字与单位）
     const looseRe = new RegExp(
       normCand
         .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -448,13 +384,38 @@ export function locateIssueSpan(content: string, issue: FactCheckIssue): string 
         .replace(/</g, '[<＜]?\\s*'),
       'i'
     );
-    const m = plain.match(looseRe);
-    if (m && m.index != null) {
-      const span = expandSpanAround(plain, m.index, m[0].length);
-      if (span.length >= 2) return span;
+    let m: RegExpExecArray | null;
+    const re = new RegExp(looseRe.source, 'gi');
+    while ((m = re.exec(content)) !== null) {
+      if (isIndexInsideSourceMarker(content, m.index)) continue;
+      const hit = m[0];
+      const span = hit.length >= 8 ? hit : expandSpanAround(content, m.index, hit.length);
+      if (span.length >= 2 && content.includes(span) && !hasSourceMarker(span)) return span;
     }
   }
   return null;
+}
+
+/** cand 在 content 中的下标；跳过落在来源方括号内的命中 */
+function indexOutsideSourceMarkers(content: string, cand: string): number {
+  let from = 0;
+  while (from < content.length) {
+    const idx = content.indexOf(cand, from);
+    if (idx < 0) return -1;
+    if (!isIndexInsideSourceMarker(content, idx)) return idx;
+    from = idx + 1;
+  }
+  return -1;
+}
+
+function isIndexInsideSourceMarker(content: string, index: number): boolean {
+  const before = content.slice(0, index);
+  const lastOpen = before.lastIndexOf('[');
+  if (lastOpen < 0) return false;
+  const afterOpen = content.slice(lastOpen, index + 1);
+  if (!/^\[(?:参考文献|来源\s*[:：])/.test(afterOpen)) return false;
+  const close = content.indexOf(']', lastOpen);
+  return close >= index;
 }
 
 export interface FactCheckAnnotateResult {
