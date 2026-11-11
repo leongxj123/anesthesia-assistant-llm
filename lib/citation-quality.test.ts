@@ -4,6 +4,7 @@ import {
   appendCitationsPreserveOrder,
   cleanCitationTitle,
   dedupeCitationsByUrl,
+  enrichCitationSnippets,
   isJunkCitation,
   normalizeCitationUrl,
 } from './citation-quality';
@@ -16,6 +17,18 @@ describe('citation-quality', () => {
     );
     const b = normalizeCitationUrl('https://example.com/guide.pdf');
     assert.equal(a, b);
+  });
+
+  it('enrichCitationSnippets fills empty snippet from title', () => {
+    const [c] = enrichCitationSnippets([
+      {
+        title: 'Pheochromocytoma perioperative hypotension management review',
+        link: 'https://ex.com/p',
+        source: 'deepseek',
+        snippet: '',
+      },
+    ]);
+    assert.ok((c.snippet || '').includes('Pheochromocytoma'));
   });
 
   it('allows short Metaso document/image/video titles', () => {

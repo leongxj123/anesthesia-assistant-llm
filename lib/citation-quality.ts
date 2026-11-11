@@ -94,6 +94,25 @@ export function isJunkCitation(citation: Citation): boolean {
   return false;
 }
 
+/**
+ * 保证每条文献都有可核对文本：无 snippet 时用标题顶上，避免模型以「摘录为空」为由不挂编号。
+ */
+export function enrichCitationSnippets(citations: Citation[]): Citation[] {
+  return citations.map((c) => {
+    const title = cleanCitationTitle(c.title) || (c.title || '').trim();
+    const snip = (c.snippet || '').trim();
+    if (snip.length >= 24) {
+      return { ...c, title: title || c.title, snippet: snip };
+    }
+    const merged = [title, snip].filter(Boolean).join(' — ').trim();
+    return {
+      ...c,
+      title: title || c.title,
+      snippet: merged || snip || title,
+    };
+  });
+}
+
 export function dedupeCitationsByUrl(citations: Citation[]): Citation[] {
   const seen = new Set<string>();
   const out: Citation[] = [];

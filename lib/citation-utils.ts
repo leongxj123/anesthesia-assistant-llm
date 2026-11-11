@@ -18,11 +18,14 @@ export function formatNumberedCitations(citations: Citation[]): string {
                     ? '[秘塔视频]'
                     : '[秘塔学术]'
               : '';
+      const title = (c.title || '').trim();
       const snip = (c.snippet || '').trim();
-      const extra = snip
-        ? `\n可核对摘录: ${snip.slice(0, 360)}`
-        : '\n可核对摘录: （无摘要——除非标题本身已写明该数字/结论，否则禁止引用本条）';
-      return `[${i + 1}] ${srcTag} ${c.title}${c.journal ? ' · ' + c.journal : ''} - ${c.link || ''}${extra}`;
+      // 标题也是可核对依据的一部分（DeepSeek 常把句子片段放进 title）
+      const verify = (snip && snip !== title ? `${title}\n${snip}` : title || snip).slice(0, 480);
+      const extra = verify
+        ? `\n可核对摘录（标题+摘要均可作为挂靠依据）: ${verify}`
+        : '\n可核对摘录: （无标题无摘要——本条禁止引用）';
+      return `[${i + 1}] ${srcTag} ${title}${c.journal ? ' · ' + c.journal : ''} - ${c.link || ''}${extra}`;
     })
     .join('\n');
 }

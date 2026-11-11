@@ -1,4 +1,5 @@
 import type { Citation } from './types';
+import { extractQueryTerms } from './relevance-filter';
 
 /** 从主张中抽取「可核对锚点」：具体数字/百分数/血压等 */
 export function extractClaimAnchors(claim: string): string[] {
@@ -151,23 +152,36 @@ export function isClaimGroundedInCitation(claim: string, citation: Citation): bo
     if (anchorInBlob(a, blob)) anchorHits += 1;
   }
 
-  const terms = extractClaimTerms(claim).filter((t) => t.length >= 2);
+  // 中文主张 ↔ 英文摘录：用病种映射扩成双语词再打分（否则嗜铬正文挂不上 pheochromocytoma 文献）
+  const terms = [
+    ...extractClaimTerms(claim).filter((t) => t.length >= 2),
+    ...extractQueryTerms(claim).filter((t) => t.length >= 2),
+  ];
+  const uniqTerms = [...new Set(terms.map((t) => t.toLowerCase()))];
   let termHits = 0;
-  for (const t of terms) {
-    if (blob.includes(t.toLowerCase())) termHits += 1;
+  for (const t of uniqTerms) {
+    if (blob.includes(t)) termHits += 1;
   }
   const hasStrongTopic =
-    termHits >= 2 || terms.some((t) => t.length >= 4 && blob.includes(t.toLowerCase()));
+    termHits >= 2 || uniqTerms.some((t) => t.length >= 4 && blob.includes(t));
 
   // 两个以上关键数字都能在摘录里找到 → 足够让用户核对
   if (anchorHits >= 2) return true;
-  if (anchorHits >= 1 && (termHits >= 1 || terms.length === 0)) return true;
-  // 无数字，或混有病例自带数值（摘录对不上）但主题词明显命中 → 允许保留挂靠
-  // 仍拒绝「摘录完全无关」：主题词不够则失败（见无关 Table 摘要测例）
-  if (hasStrongTopic && (anchors.length === 0 || anchorHits === 0)) return true;
+  if (anchorHits >= 1 && (termHits >= 1 || uniqTerms.length === 0)) return true;
+
   if (anchors.length === 0) {
+    if (hasStrongTopic) return true;
     if (termHits >= 2) return true;
-    if (terms.some((t) => t.length >= 4 && blob.includes(t.toLowerCase()))) return true;
+    if (uniqTerms.some((t) => t.length >= 4 && blob.includes(t))) return true;
+    return false;
+  }
+
+  // 有数字但摘录全不对上：
+  // - 含「24%~50%」这类区间流行病学数字 → 必须拒绝（不能只因病种相同就挂假数字）
+  // - 病例点值（年龄、单次化验）+ 主题明显命中 → 允许保留
+  if (anchorHits === 0) {
+    if (anchors.some((a) => /~/.test(a))) return false;
+    return hasStrongTopic;
   }
   return false;
 }

@@ -35,7 +35,7 @@ import {
   formatNumberedCitations,
   sanitizeEvidenceMarkers,
 } from '@/lib/citation-utils';
-import { appendCitationsPreserveOrder } from '@/lib/citation-quality';
+import { appendCitationsPreserveOrder, enrichCitationSnippets } from '@/lib/citation-quality';
 import { groundCitationMarkers } from '@/lib/citation-grounding';
 import { isDraftProsePreserved } from '@/lib/draft-stability';
 import {
@@ -897,11 +897,13 @@ export default function Home() {
             // 追问时并入上文病例文本做相关度过滤，避免短句打分失真
             const filterQuery = buildLiteratureFilterQuery(baseHistory, userContent);
             setLitPool(
-              filterRelevantCitations(
-                agentResult.citations,
-                filterQuery,
-                10,
-                litConfig.sourceWeights
+              enrichCitationSnippets(
+                filterRelevantCitations(
+                  agentResult.citations,
+                  filterQuery,
+                  12,
+                  litConfig.sourceWeights
+                )
               )
             );
 
@@ -930,22 +932,21 @@ export default function Home() {
                 const n = literatureCitations.length;
                 parts.push(
                   `[参考文献/联网结果]（仅允许引用编号 1–${n}。
-**硬规则（用了就必须标）**：
-1. 组织正文时只要采用了某条编号文献的事实/结论/阈值/流程（含改写、概括），该句或该条「依据」**必须**标 [参考文献 k]——用了几篇就标几篇，数量不设上限。
-2. **禁止**「用了文献内容却不标来源」：禁止改写成 Skill、禁止写「不作编号引用/未验证故不挂号」却仍采用其结论。
-3. 仅当主张与该条「可核对摘录/标题」对不上时，才禁止挂该编号；对不上就不要采用该条的具体数字，改用 Skill 或证据不足。
-4. 纯 Skill 路径标 Skill；病例原文数值不必强求出现在摘录里。
+**硬规则**：
+1. **用了就必须标**：正文写进了某条编号文献（含标题/摘录）里的事实、结论、剂量、时窗、流程——即使是概括改写——该句或「依据」必须标 [参考文献 k]。用了几篇标几篇，不设上限。
+2. **禁止逃逸句式**：严禁「检索小结/秘塔有述但编号摘录无对应，故标证据不足/Skill」这类写法。若采用检索结论，必须挂能支撑该主题的 [参考文献 k]；若列表里没有任何一条主题相关，则删掉该具体数字/结论，改写 Skill 常规路径或证据不足——**不得**把检索得来的确定说法不挂编号写进正文。
+3. 标题与「可核对摘录」均可作为挂靠依据；病例自带化验值不必出现在摘录中。
+4. 纯会诊路径知识（未采用本轮检索条文）才标 Skill。
 ）\n${formatNumberedCitations(literatureCitations)}`
                 );
-                // 有编号列表时才附摘要，并标明不可单独当编号引用，避免散文冒充证据
                 if (agentResult.metasoContent?.trim()) {
                   parts.push(
-                    `[秘塔学术检索原文（未经验证摘要）]\n（背景理解用。若正文采用了其中与上方编号列表对应的结论，必须标对应 [参考文献 k]，禁止「用了却不标」。不可把本段本身当成新编号。）\n${agentResult.metasoContent}`
+                    `[秘塔学术检索原文]\n（写作素材。采用其中结论时：在上方 1–${n} 中选主题对应条目并标 [参考文献 k]。禁止用了却标 Skill/证据不足。不可把本段本身当成新编号。）\n${agentResult.metasoContent}`
                   );
                 }
                 if (agentResult.agentSummary?.trim()) {
                   parts.push(
-                    `[检索Agent小结（未经验证）]\n（写作线索。采用了小结里来自编号文献的结论 → 必须标 [参考文献 k]；与编号列表冲突时以编号列表为准并写明分歧。禁止用了小结内容却不挂号。）\n${agentResult.agentSummary}`
+                    `[检索Agent小结]\n（写作线索。采用小结中的具体结论时必须标对应 [参考文献 k]；禁止「小结有、故不挂号」。与编号列表冲突时以编号列表为准并写明分歧。）\n${agentResult.agentSummary}`
                   );
                 }
               } else {
@@ -966,10 +967,10 @@ export default function Home() {
                   '依据必须三选一，禁止无来源的确定数字（防瞎编）：',
                   '（A）Skill/内置知识→[来源: Skill/内置知识（未核对最新版）]，检索未覆盖也可保留 Skill 内容；',
                   hasCites
-                    ? '（B）采用了编号文献内容→必须 [参考文献 k]（用了几篇标几篇）；摘录/标题对不上的具体数字禁止挂该号，也禁止悄悄采用；'
+                    ? '（B）采用了本轮编号文献/检索小结中对应条文→必须 [参考文献 k]（用了几篇标几篇）；禁止用检索内容却标 Skill 或证据不足；'
                     : '（B）本轮无编号文献→禁止任何 [参考文献 k]；',
-                  '（C）既非 Skill 也非检索→只能 [来源: 证据不足/未核实]，或写请核对说明书/指南；禁止标「专家经验」伪装权威，禁止伪装成 Skill/文献，禁止编造确定剂量。',
-                  '剂量/评分/PPO 须有 A/B 依据或可复核计算；若 Skill 与检索冲突：写明「证据分歧」与采信理由，勿静默选边。',
+                  '（C）既非 Skill 也非本轮检索→只能 [来源: 证据不足/未核实]，或写请核对说明书/指南；禁止标「专家经验」；禁止把检索得来的说法塞进 C。',
+                  '剂量/评分须有 A/B 依据或可复核计算；Skill 与检索冲突时写明「证据分歧」与采信理由。',
                 ].join('')
               );
               finalUserContent = parts.join('\n\n');
@@ -1202,7 +1203,9 @@ export default function Home() {
                 );
                 const beforeLen = literatureCitations.length;
                 setLitPool(
-                  appendCitationsPreserveOrder(literatureCitations, newCandidates, 16)
+                  enrichCitationSnippets(
+                    appendCitationsPreserveOrder(literatureCitations, newCandidates, 16)
+                  )
                 );
                 didGapSearch = true;
                 setWorkflowSteps((prev) =>

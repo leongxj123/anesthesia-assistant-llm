@@ -53,6 +53,19 @@ describe('isClaimGroundedInCitation', () => {
       '72岁COPD肺癌患者建议术前肺康复训练以减少围术期肺部并发症，弥散45%pred需个体化评估';
     assert.equal(isClaimGroundedInCitation(claim, cite), true);
   });
+
+  it('grounds Chinese pheochromocytoma claim against English title/snippet', () => {
+    const cite: Citation = {
+      title:
+        'Pheochromocytoma Across the Perioperative Course: Current Concepts and Clinical Management',
+      snippet:
+        'Postoperative hypotension is another important complication that may occur after surgery.',
+      link: 'https://ex.com/pheo',
+      source: 'deepseek',
+    };
+    const claim = '嗜铬细胞瘤切除后低血压通常在24–48h内缓解，需术后密切监护';
+    assert.equal(isClaimGroundedInCitation(claim, cite), true);
+  });
 });
 
 describe('groundCitationMarkers', () => {
