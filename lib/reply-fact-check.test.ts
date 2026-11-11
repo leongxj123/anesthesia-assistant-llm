@@ -35,7 +35,7 @@ describe('parseFactCheckResponse', () => {
 });
 
 describe('buildFactCheckMessages', () => {
-  it('includes patient and cites', () => {
+  it('includes patient, cites, and Skill-as-valid-source note', () => {
     const msgs = buildFactCheckMessages({
       draft: '会诊意见…',
       patientInfo: '68岁 COPD',
@@ -44,7 +44,10 @@ describe('buildFactCheckMessages', () => {
     });
     assert.equal(msgs[0].role, 'system');
     assert.equal(msgs[1].role, 'user');
-    assert.ok(String(msgs[1].content).includes('68岁'));
-    assert.ok(String(msgs[1].content).includes('[1]'));
+    const user = String(msgs[1].content);
+    assert.ok(user.includes('68岁'));
+    assert.ok(user.includes('[1]'));
+    assert.ok(user.includes('Skill'));
+    assert.ok(String(msgs[0].content).includes('内置知识'));
   });
 });

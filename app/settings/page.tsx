@@ -275,7 +275,8 @@ export default function SettingsPage() {
       <section className="mb-10">
         <h2 className="mb-1 text-lg font-semibold text-slate-700 dark:text-slate-200">回复前事实复核</h2>
         <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-          流式生成结束后，再用低温模型核对剂量、评分、百分比、时窗与引用标记。无依据的数字会降级为不确定表述，
+          流式生成结束后，再用低温模型按「Skill / 编号文献 / 患者信息」三源核对。
+          既非 Skill、也非检索的确定数字视为可能瞎编，会降级为专家经验或「请核对说明书」，
           <span className="font-medium text-slate-600 dark:text-slate-300">不会另编「正确」数值</span>
           。开启后每轮约多一次 API 调用。
         </p>

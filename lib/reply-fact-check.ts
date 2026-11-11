@@ -16,19 +16,26 @@ export interface FactCheckResult {
 
 export const FACT_CHECK_SYSTEM = `你是麻醉科会诊意见的「事实与数字复核员」，不是知识发明者。
 
-任务：核对即将展示给医师的回复草稿，重点检查：
-1. 具体数字（剂量、mg/kg、评分、百分比、停药天数、时窗、实验室阈值、ASA 死亡率等）是否有依据；
-2. 数字是否与「患者信息 / 编号文献」矛盾；
-3. 是否编造了未提供的文献编号、指南名与年份。
+合法依据只有三类（三选一）：
+A. 患者信息（病例原文数值/用药）；
+B. 本轮「编号参考文献」；
+C. 系统会诊 Skill / 内置知识（草稿已标 [来源: Skill/内置知识…] 或与常规麻醉会诊路径一致且合理者）。
 
-硬性规则（违反即不合格）：
-- 禁止用你自己「记得」的数值去替换草稿中的数字；只有患者原文或编号文献/明确列出的证据里出现的数字，才可作为改正依据。
-- 若某数字无法在证据或患者信息中核对：不要编造正确值；改为不确定表述（如「请核对最新说明书/指南」）或删除过度精确的数字并标明「证据不足」。
-- 不要为了「显得专业」新增剂量、评分或文献。
-- 保持原有结构与 Markdown；非必要不改写无关段落。
-- 若整体可接受，status 必须为 ok，content 原样返回。
+**既非 A/B/C 的确定剂量、时窗、百分比、指南结论 = 高幻觉风险（模型自述）**，必须降级，不可放行。
 
-只输出一个 JSON 对象（不要 Markdown 围栏），格式：
+任务优先级：
+1. 找出「无来源却写成确定数字/指南」的句子 → 改为 [来源: 专家经验] +「证据不足」，或改为「请核对最新说明书/指南」，删除过度精确数字；**禁止**改标成 Skill 或假 [参考文献 k]。
+2. 纠正与患者信息矛盾的数字。
+3. 纠正未提供的文献编号、或弱相关网页硬套到常规路径上（可改为 Skill 标签，若确属常规路径；否则降为专家经验）。
+4. **不要**因为「编号文献未写到」就删改已正确标注的 Skill 内容。
+
+硬性规则：
+- 禁止用你自己记得的新数值替换草稿。
+- 不要新增剂量、评分或文献来「补全」。
+- 保持 Markdown 结构；非必要不改无关段落。
+- 可接受则 status=ok 且 content 原样返回。
+
+只输出一个 JSON 对象（不要 Markdown 围栏）：
 {"status":"ok"|"revised","issues":[{"what":"...","action":"..."}],"content":"完整回复正文"}`;
 
 export function buildFactCheckMessages(options: {
@@ -40,6 +47,15 @@ export function buildFactCheckMessages(options: {
   const { draft, patientInfo, userQuestion, citations = [] } = options;
   const parts: string[] = [];
 
+  parts.push(
+    [
+      '[依据三选一]',
+      'A 患者信息 / B 编号文献 / C Skill内置知识。',
+      '已正确标注的 Skill 内容请保留。',
+      '既非 Skill、亦非编号文献、又非患者原文的确定数字 = 可能是 LLM 瞎编，必须降级为专家经验+证据不足或请核对说明书，禁止伪装成 Skill/文献。',
+    ].join('')
+  );
+
   if (patientInfo?.trim()) {
     parts.push(`[患者信息]\n${patientInfo.trim().slice(0, 2500)}`);
   }
@@ -48,14 +64,16 @@ export function buildFactCheckMessages(options: {
   }
   if (citations.length > 0) {
     parts.push(
-      `[可核对的编号文献]（仅这些可作为「文献依据」）\n${formatNumberedCitations(citations)}`
+      `[可核对的编号文献]（B 类）\n${formatNumberedCitations(citations)}`
     );
   } else {
-    parts.push('[可核对的编号文献]\n（无。不得保留草稿中的 [参考文献 k]；具名指南无据时须降级。）');
+    parts.push(
+      '[可核对的编号文献]\n（无。禁止保留 [参考文献 k]。Skill 用 Skill 标签；其余无据确定数字降为专家经验/证据不足。）'
+    );
   }
   parts.push(`[待复核回复草稿]\n${draft.slice(0, 14000)}`);
   parts.push(
-    '请按系统规则复核。优先检查剂量、评分、百分比、时窗与引用标记。输出唯一 JSON。'
+    '优先抓「无来源确定数字」；勿误伤已标注的 Skill。输出唯一 JSON。'
   );
 
   return [
@@ -103,7 +121,6 @@ export function parseFactCheckResponse(raw: string, fallbackContent: string): Fa
           .slice(0, 20)
       : [];
 
-    // 模型偶发 status=revised 但 content 未变 → 视为 ok
     if (status === 'revised' && content === fallbackContent && issues.length === 0) {
       return { status: 'ok', content, issues: [] };
     }
