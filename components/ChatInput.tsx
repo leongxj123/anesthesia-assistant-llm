@@ -5,14 +5,18 @@ import {
   useRef,
   useCallback,
   useLayoutEffect,
+  useEffect,
   KeyboardEvent,
   ChangeEvent,
   DragEvent,
 } from 'react';
 import { extractPdfText, extractImageText } from '@/lib/file-extract';
+import { ASR_MAX_DURATION_SEC, blobToAsrWav } from '@/lib/audio-wav';
 
 /** 约 6–7 行 text-sm；再高则框内滚动，避免挤占对话区 */
 const TEXTAREA_MAX_HEIGHT = 168;
+
+type VoicePhase = 'idle' | 'recording' | 'transcribing';
 
 interface AttachedFile {
   id: string;
@@ -30,6 +34,10 @@ interface ExtractOptions {
   model?: string;
 }
 
+interface AsrOptions {
+  apiKey?: string;
+}
+
 export interface SendOptions {
   images?: { name: string; dataUrl: string }[];
 }
@@ -40,8 +48,26 @@ interface ChatInputProps {
   placeholder: string;
   editingContent?: string | null;
   extractOptions?: ExtractOptions;
+  asrOptions?: AsrOptions;
   seedContent?: string | null;
   onSeedConsumed?: () => void;
+}
+
+function formatRecordTimer(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+function pickRecorderMime(): string | undefined {
+  if (typeof MediaRecorder === 'undefined') return undefined;
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+  ];
+  return candidates.find((t) => MediaRecorder.isTypeSupported(t));
 }
 
 const ACCEPTED_TYPES = '.txt,.pdf,.jpg,.jpeg,.png,.webp';
@@ -77,6 +103,7 @@ export default function ChatInput({
   placeholder,
   editingContent,
   extractOptions,
+  asrOptions,
   seedContent,
   onSeedConsumed,
 }: ChatInputProps) {
@@ -84,12 +111,23 @@ export default function ChatInput({
   const [files, setFiles] = useState<AttachedFile[]>([]);
   const [extracting, setExtracting] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<VoicePhase>('idle');
+  const [recordSec, setRecordSec] = useState(0);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [seenEditing, setSeenEditing] = useState(editingContent);
   const [seenSeed, setSeenSeed] = useState(seedContent);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortMapRef = useRef<Map<string, AbortController>>(new Map());
   const dragDepthRef = useRef(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordStartedAtRef = useRef(0);
+  const asrAbortRef = useRef<AbortController | null>(null);
+  const cancelRecordRef = useRef(false);
+  const stopRecordingRef = useRef<(opts?: { cancel?: boolean }) => void>(() => undefined);
 
   // 渲染中同步外部注入文案（React 推荐写法，避免 effect 内 setState）
   if (editingContent !== seenEditing) {
@@ -121,6 +159,232 @@ export default function ChatInput({
   useLayoutEffect(() => {
     autoGrow();
   }, [value, autoGrow]);
+
+  const clearRecordTimer = useCallback(() => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+  }, []);
+
+  const releaseMediaStream = useCallback(() => {
+    const stream = mediaStreamRef.current;
+    if (stream) {
+      for (const track of stream.getTracks()) track.stop();
+      mediaStreamRef.current = null;
+    }
+  }, []);
+
+  const appendTranscript = useCallback((text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setValue((prev) => {
+      if (!prev.trim()) return trimmed;
+      const needsSpace = !/\s$/.test(prev);
+      return needsSpace ? `${prev} ${trimmed}` : `${prev}${trimmed}`;
+    });
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+    });
+  }, []);
+
+  const transcribeBlob = useCallback(
+    async (blob: Blob) => {
+      setVoicePhase('transcribing');
+      setVoiceError(null);
+      asrAbortRef.current?.abort();
+      const controller = new AbortController();
+      asrAbortRef.current = controller;
+
+      try {
+        const { wav } = await blobToAsrWav(blob, { maxDurationSec: ASR_MAX_DURATION_SEC });
+        const form = new FormData();
+        form.append('file', wav, 'speech.wav');
+        if (asrOptions?.apiKey) form.append('apiKey', asrOptions.apiKey);
+
+        const res = await fetch('/api/asr', {
+          method: 'POST',
+          body: form,
+          signal: controller.signal,
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          text?: string;
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || `识别失败 (${res.status})`);
+        }
+        if (!data.text?.trim()) {
+          throw new Error('未识别到有效语音，请重试');
+        }
+        appendTranscript(data.text);
+        setVoicePhase('idle');
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          setVoicePhase('idle');
+          return;
+        }
+        const msg = err instanceof Error ? err.message : '语音识别失败';
+        setVoiceError(msg);
+        setVoicePhase('idle');
+      } finally {
+        if (asrAbortRef.current === controller) asrAbortRef.current = null;
+      }
+    },
+    [appendTranscript, asrOptions?.apiKey]
+  );
+
+  const stopRecording = useCallback(
+    (opts?: { cancel?: boolean }) => {
+      clearRecordTimer();
+      cancelRecordRef.current = Boolean(opts?.cancel);
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          releaseMediaStream();
+          mediaRecorderRef.current = null;
+          recordChunksRef.current = [];
+          setVoicePhase('idle');
+          setRecordSec(0);
+        }
+      } else {
+        releaseMediaStream();
+        setVoicePhase((p) => (p === 'recording' ? 'idle' : p));
+        setRecordSec(0);
+      }
+    },
+    [clearRecordTimer, releaseMediaStream]
+  );
+
+  stopRecordingRef.current = stopRecording;
+
+  const startRecording = useCallback(async () => {
+    if (disabled || extracting || voicePhase !== 'idle') return;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setVoiceError('当前浏览器不支持麦克风录音');
+      return;
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      setVoiceError('当前浏览器不支持 MediaRecorder');
+      return;
+    }
+
+    setVoiceError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          channelCount: 1,
+        },
+      });
+      mediaStreamRef.current = stream;
+      recordChunksRef.current = [];
+
+      const mime = pickRecorderMime();
+      const recorder = mime
+        ? new MediaRecorder(stream, { mimeType: mime })
+        : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = () => {
+        releaseMediaStream();
+        mediaRecorderRef.current = null;
+        clearRecordTimer();
+        const cancelled = cancelRecordRef.current;
+        cancelRecordRef.current = false;
+        const chunks = recordChunksRef.current;
+        recordChunksRef.current = [];
+        setRecordSec(0);
+        if (cancelled) {
+          setVoicePhase('idle');
+          return;
+        }
+        if (chunks.length === 0) {
+          setVoicePhase('idle');
+          setVoiceError('未采集到有效音频');
+          return;
+        }
+        const type = chunks[0]?.type || mime || 'audio/webm';
+        const blob = new Blob(chunks, { type });
+        void transcribeBlob(blob);
+      };
+
+      cancelRecordRef.current = false;
+      recorder.start(250);
+      recordStartedAtRef.current = Date.now();
+      setRecordSec(0);
+      setVoicePhase('recording');
+      clearRecordTimer();
+      recordTimerRef.current = setInterval(() => {
+        const elapsed = Math.floor((Date.now() - recordStartedAtRef.current) / 1000);
+        setRecordSec(elapsed);
+        if (elapsed >= ASR_MAX_DURATION_SEC) {
+          stopRecordingRef.current();
+        }
+      }, 200);
+    } catch (err) {
+      releaseMediaStream();
+      const name = err instanceof DOMException ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setVoiceError('麦克风权限被拒绝，请在浏览器设置中允许后重试');
+      } else if (name === 'NotFoundError') {
+        setVoiceError('未检测到麦克风设备');
+      } else {
+        setVoiceError(err instanceof Error ? err.message : '无法启动录音');
+      }
+      setVoicePhase('idle');
+    }
+  }, [
+    clearRecordTimer,
+    disabled,
+    extracting,
+    releaseMediaStream,
+    transcribeBlob,
+    voicePhase,
+  ]);
+
+  const toggleVoice = useCallback(() => {
+    if (voicePhase === 'recording') {
+      stopRecording();
+      return;
+    }
+    if (voicePhase === 'transcribing') {
+      asrAbortRef.current?.abort();
+      setVoicePhase('idle');
+      setVoiceError('已取消识别');
+      return;
+    }
+    void startRecording();
+  }, [startRecording, stopRecording, voicePhase]);
+
+  useEffect(() => {
+    return () => {
+      clearRecordTimer();
+      asrAbortRef.current?.abort();
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.ondataavailable = null;
+          recorder.onstop = null;
+          recorder.stop();
+        } catch {
+          /* ignore */
+        }
+      }
+      releaseMediaStream();
+    };
+  }, [clearRecordTimer, releaseMediaStream]);
 
   const buildMessage = useCallback((text: string, attached: AttachedFile[]): string => {
     if (attached.length === 0) return text;
@@ -154,6 +418,7 @@ export default function ChatInput({
     const trimmed = value.trim();
     const readyFiles = files.filter((f) => f.status === 'ready');
     if ((!trimmed && readyFiles.length === 0) || disabled || extracting) return;
+    if (voicePhase !== 'idle') return;
     if (files.some((f) => f.status === 'extracting')) return;
 
     const message = buildMessage(trimmed, readyFiles);
@@ -164,7 +429,7 @@ export default function ChatInput({
     onSend(message, images.length > 0 ? { images } : undefined);
     setValue('');
     clearAllFiles();
-  }, [value, files, disabled, extracting, onSend, buildMessage, clearAllFiles]);
+  }, [value, files, disabled, extracting, voicePhase, onSend, buildMessage, clearAllFiles]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -415,9 +680,13 @@ export default function ChatInput({
   const hasExtracting = files.some((f) => f.status === 'extracting');
   const readyCount = files.filter((f) => f.status === 'ready').length;
   const errorCount = files.filter((f) => f.status === 'error').length;
-  const canSend = !(disabled || extracting || hasExtracting) && (value.trim().length > 0 || readyCount > 0);
+  const voiceBusy = voicePhase !== 'idle';
+  const canSend =
+    !(disabled || extracting || hasExtracting || voiceBusy) &&
+    (value.trim().length > 0 || readyCount > 0);
   const imageFiles = files.filter((f) => f.isImage);
   const otherFiles = files.filter((f) => !f.isImage);
+  const remainingRecordSec = Math.max(0, ASR_MAX_DURATION_SEC - recordSec);
 
   return (
     <div
@@ -541,11 +810,85 @@ export default function ChatInput({
         </div>
       )}
 
+      {voicePhase === 'recording' && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/90 px-3 py-2 dark:border-red-900/60 dark:bg-red-950/40">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="relative flex h-2.5 w-2.5 shrink-0">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-70" />
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-red-700 dark:text-red-300">正在录音…</p>
+              <p className="text-[11px] text-red-600/80 dark:text-red-400/80">
+                最长 {ASR_MAX_DURATION_SEC}s · 剩余 {remainingRecordSec}s · 再点麦克风结束
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="tabular-nums text-sm font-semibold text-red-700 dark:text-red-300">
+              {formatRecordTimer(recordSec)}
+            </span>
+            <button
+              type="button"
+              onClick={() => stopRecording()}
+              className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-red-700"
+            >
+              完成
+            </button>
+            <button
+              type="button"
+              onClick={() => stopRecording({ cancel: true })}
+              className="rounded-lg px-2 py-1 text-[11px] font-medium text-red-700/80 transition-colors hover:bg-red-100 dark:text-red-300 dark:hover:bg-red-900/40"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {voicePhase === 'transcribing' && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-2 dark:border-blue-900/50 dark:bg-blue-950/40">
+          <div className="flex items-center gap-2.5">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+            <p className="text-xs font-medium text-blue-700 dark:text-blue-300">
+              正在识别语音（DeepSeek ASR）…
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              asrAbortRef.current?.abort();
+              setVoicePhase('idle');
+              setVoiceError('已取消识别');
+            }}
+            className="rounded-lg px-2 py-1 text-[11px] font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:text-blue-300 dark:hover:bg-blue-900/40"
+          >
+            取消
+          </button>
+        </div>
+      )}
+
+      {voiceError && voicePhase === 'idle' && (
+        <div className="flex items-start justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-800/60 dark:bg-amber-950/30">
+          <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-200">{voiceError}</p>
+          <button
+            type="button"
+            onClick={() => setVoiceError(null)}
+            className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/40"
+            aria-label="关闭提示"
+          >
+            关闭
+          </button>
+        </div>
+      )}
+
       <div
         className={`flex items-end gap-2 rounded-xl border bg-white px-3 py-2 shadow-sm focus-within:ring-1 dark:bg-slate-800 ${
-          dragOver
-            ? 'border-blue-400 focus-within:border-blue-400 focus-within:ring-blue-300 dark:border-blue-500'
-            : 'border-slate-200 focus-within:border-slate-400 focus-within:ring-slate-300 dark:border-slate-600 dark:focus-within:border-slate-500'
+          voicePhase === 'recording'
+            ? 'border-red-300 focus-within:border-red-400 focus-within:ring-red-200 dark:border-red-700'
+            : dragOver
+              ? 'border-blue-400 focus-within:border-blue-400 focus-within:ring-blue-300 dark:border-blue-500'
+              : 'border-slate-200 focus-within:border-slate-400 focus-within:ring-slate-300 dark:border-slate-600 dark:focus-within:border-slate-500'
         }`}
       >
         <input
@@ -560,7 +903,7 @@ export default function ChatInput({
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          disabled={disabled || files.length >= MAX_ATTACHMENTS}
+          disabled={disabled || voiceBusy || files.length >= MAX_ATTACHMENTS}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-700"
           aria-label="添加附件（可多选图片）"
           title="可多选：病历 PDF / 检验单图片（传错可删）"
@@ -579,11 +922,59 @@ export default function ChatInput({
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={hasExtracting ? '正在解析附件…可先删除传错的文件' : placeholder}
-          disabled={disabled}
+          placeholder={
+            voicePhase === 'recording'
+              ? '正在听写…说完后点麦克风或「完成」'
+              : voicePhase === 'transcribing'
+                ? '识别中，请稍候…'
+                : hasExtracting
+                  ? '正在解析附件…可先删除传错的文件'
+                  : placeholder
+          }
+          disabled={disabled || voicePhase === 'transcribing'}
           rows={1}
           className="max-h-[168px] min-h-[36px] flex-1 resize-none overflow-y-auto bg-transparent py-1.5 text-sm leading-5 text-slate-800 outline-none placeholder:text-slate-400 disabled:opacity-50 dark:text-slate-200 dark:placeholder:text-slate-500"
         />
+
+        <button
+          type="button"
+          onClick={toggleVoice}
+          disabled={disabled || extracting || hasExtracting}
+          className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+            voicePhase === 'recording'
+              ? 'bg-red-600 text-white hover:bg-red-700'
+              : voicePhase === 'transcribing'
+                ? 'bg-blue-100 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700'
+          }`}
+          aria-label={
+            voicePhase === 'recording'
+              ? '结束录音并识别'
+              : voicePhase === 'transcribing'
+                ? '取消识别'
+                : '语音输入'
+          }
+          title={
+            voicePhase === 'recording'
+              ? '结束录音并识别'
+              : voicePhase === 'transcribing'
+                ? '取消识别'
+                : '语音输入（DeepSeek ASR，最长 120 秒）'
+          }
+        >
+          {voicePhase === 'transcribing' ? (
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+          ) : voicePhase === 'recording' ? (
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+              <path d="M5.25 4.5A1.75 1.75 0 0 0 3.5 6.25v7.5c0 .966.784 1.75 1.75 1.75h7.5A1.75 1.75 0 0 0 14.5 13.75v-7.5A1.75 1.75 0 0 0 12.75 4.5h-7.5Z" />
+            </svg>
+          ) : (
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-5 w-5">
+              <path d="M7 4a3 3 0 0 1 6 0v6a3 3 0 1 1-6 0V4Z" />
+              <path d="M5.5 9.643a.75.75 0 0 0-1.5 0V10a6 6 0 0 0 5.25 5.954V17.5h-1.5a.75.75 0 0 0 0 1.5h4.5a.75.75 0 0 0 0-1.5h-1.5v-1.546A6 6 0 0 0 16 10v-.357a.75.75 0 0 0-1.5 0V10a4.5 4.5 0 0 1-9 0v-.357Z" />
+            </svg>
+          )}
+        </button>
 
         <button
           type="button"
@@ -599,9 +990,10 @@ export default function ChatInput({
         </button>
       </div>
       <p className="px-1 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
-        <span className="sm:hidden">发送 / 换行 · 可上传附件（注意脱敏）</span>
+        <span className="sm:hidden">发送 / 换行 · 麦克风语音输入 · 附件请脱敏</span>
         <span className="hidden sm:inline">
-          Enter 发送 · Shift+Enter 换行 · 可拖拽或点回形针上传 .txt(≤{formatSizeMb(MAX_TXT_BYTES)}) / PDF(≤
+          Enter 发送 · Shift+Enter 换行 · 点麦克风语音输入（DeepSeek ASR，≤{ASR_MAX_DURATION_SEC}
+          s）· 可拖拽或点回形针上传 .txt(≤{formatSizeMb(MAX_TXT_BYTES)}) / PDF(≤
           {formatSizeMb(MAX_PDF_BYTES)}) / 图片(≤{formatSizeMb(MAX_IMAGE_BYTES)})，最多 {MAX_ATTACHMENTS}{' '}
           个。请注意病历脱敏。
         </span>

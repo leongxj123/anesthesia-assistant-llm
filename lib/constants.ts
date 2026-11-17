@@ -6,6 +6,8 @@ export const DEFAULT_MODEL = 'deepseek-chat';
 export const VISION_MODEL = 'deepseek-flash';
 export const METASO_MODEL = 'fast_thinking';
 export const DEEPSEEK_SEARCH_URL = 'https://api.deepseek.com/v1/tools/search';
+/** DeepSeek 语音识别（整段上传，非流式） */
+export const DEEPSEEK_ASR_URL = 'https://api.deepseek.com/v1/tools/asr';
 
 /** 多轮对话最多携带的历史消息条数（不含 system） */
 export const MAX_HISTORY_MESSAGES = 24;

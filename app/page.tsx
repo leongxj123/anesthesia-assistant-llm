@@ -1683,6 +1683,9 @@ export default function Home() {
                 apiKey: activeProvider?.apiKey,
                 model: VISION_MODEL,
               }}
+              asrOptions={{
+                apiKey: activeProvider?.apiKey,
+              }}
             />
           </div>
         </div>
