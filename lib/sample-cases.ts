@@ -5,7 +5,7 @@ export interface SampleCase {
   content: string;
 }
 
-/** 脱敏演示病例，用于欢迎页一键体验与评测对照 */
+/** 脱敏演示病例，用于欢迎页一键体验 */
 export const SAMPLE_CASES: SampleCase[] = [
   {
     id: 'pheo-adrenal',
