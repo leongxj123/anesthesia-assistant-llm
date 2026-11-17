@@ -53,6 +53,9 @@ interface ChatInputProps {
   onSeedConsumed?: () => void;
 }
 
+/** 过短录音几乎无法识别，直接拦截避免白跑一次请求 */
+const ASR_MIN_DURATION_MS = 500;
+
 function formatRecordTimer(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -68,6 +71,16 @@ function pickRecorderMime(): string | undefined {
     'audio/mp4',
   ];
   return candidates.find((t) => MediaRecorder.isTypeSupported(t));
+}
+
+/** 听写追加：中文/标点后不加空格，英文词之间才补空格 */
+function joinTranscript(prev: string, next: string): string {
+  if (!prev.trim()) return next;
+  if (/\s$/.test(prev)) return `${prev}${next}`;
+  const cjkOrPunct = /[\u3400-\u9fff\uF900-\uFAFF，。！？；：、）】》」』]$/;
+  const nextCjk = /^[\u3400-\u9fff\uF900-\uFAFF（【《「『]/.test(next);
+  if (cjkOrPunct.test(prev) || nextCjk) return `${prev}${next}`;
+  return `${prev} ${next}`;
 }
 
 const ACCEPTED_TYPES = '.txt,.pdf,.jpg,.jpeg,.png,.webp';
@@ -178,11 +191,7 @@ export default function ChatInput({
   const appendTranscript = useCallback((text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    setValue((prev) => {
-      if (!prev.trim()) return trimmed;
-      const needsSpace = !/\s$/.test(prev);
-      return needsSpace ? `${prev} ${trimmed}` : `${prev}${trimmed}`;
-    });
+    setValue((prev) => joinTranscript(prev, trimmed));
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
@@ -201,7 +210,12 @@ export default function ChatInput({
       asrAbortRef.current = controller;
 
       try {
-        const { wav } = await blobToAsrWav(blob, { maxDurationSec: ASR_MAX_DURATION_SEC });
+        const { wav, durationSec } = await blobToAsrWav(blob, {
+          maxDurationSec: ASR_MAX_DURATION_SEC,
+        });
+        if (durationSec < ASR_MIN_DURATION_MS / 1000) {
+          throw new Error('录音过短，请再说长一点后重试');
+        }
         const form = new FormData();
         form.append('file', wav, 'speech.wav');
         if (asrOptions?.apiKey) form.append('apiKey', asrOptions.apiKey);
@@ -219,7 +233,7 @@ export default function ChatInput({
           throw new Error(data.error || `识别失败 (${res.status})`);
         }
         if (!data.text?.trim()) {
-          throw new Error('未识别到有效语音，请重试');
+          throw new Error('未识别到有效语音，请靠近麦克风、减少环境噪音后重试');
         }
         appendTranscript(data.text);
         setVoicePhase('idle');
@@ -266,12 +280,20 @@ export default function ChatInput({
 
   const startRecording = useCallback(async () => {
     if (disabled || extracting || voicePhase !== 'idle') return;
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setVoiceError('语音输入需要在 HTTPS 或 localhost 下使用');
+      return;
+    }
+    if (!asrOptions?.apiKey?.trim()) {
+      setVoiceError('请先在设置中填写 API Key，再使用语音输入');
+      return;
+    }
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setVoiceError('当前浏览器不支持麦克风录音');
       return;
     }
     if (typeof MediaRecorder === 'undefined') {
-      setVoiceError('当前浏览器不支持 MediaRecorder');
+      setVoiceError('当前浏览器不支持录音，请换用较新的 Chrome / Edge / Safari');
       return;
     }
 
@@ -305,14 +327,20 @@ export default function ChatInput({
         cancelRecordRef.current = false;
         const chunks = recordChunksRef.current;
         recordChunksRef.current = [];
+        const elapsedMs = Date.now() - recordStartedAtRef.current;
         setRecordSec(0);
         if (cancelled) {
           setVoicePhase('idle');
           return;
         }
+        if (elapsedMs < ASR_MIN_DURATION_MS) {
+          setVoicePhase('idle');
+          setVoiceError('录音过短，请再说长一点后再点「完成」');
+          return;
+        }
         if (chunks.length === 0) {
           setVoicePhase('idle');
-          setVoiceError('未采集到有效音频');
+          setVoiceError('未采集到有效音频，请检查麦克风后重试');
           return;
         }
         const type = chunks[0]?.type || mime || 'audio/webm';
@@ -346,6 +374,7 @@ export default function ChatInput({
       setVoicePhase('idle');
     }
   }, [
+    asrOptions?.apiKey,
     clearRecordTimer,
     disabled,
     extracting,
@@ -367,6 +396,16 @@ export default function ChatInput({
     }
     void startRecording();
   }, [startRecording, stopRecording, voicePhase]);
+
+  // 生成开始时中止录音/识别，避免状态卡住
+  useEffect(() => {
+    if (!disabled) return;
+    if (voicePhase === 'recording') stopRecording({ cancel: true });
+    if (voicePhase === 'transcribing') {
+      asrAbortRef.current?.abort();
+      setVoicePhase('idle');
+    }
+  }, [disabled, stopRecording, voicePhase]);
 
   useEffect(() => {
     return () => {
@@ -820,7 +859,7 @@ export default function ChatInput({
             <div className="min-w-0">
               <p className="text-xs font-medium text-red-700 dark:text-red-300">正在录音…</p>
               <p className="text-[11px] text-red-600/80 dark:text-red-400/80">
-                最长 {ASR_MAX_DURATION_SEC}s · 剩余 {remainingRecordSec}s · 再点麦克风结束
+                剩余 {remainingRecordSec}s · 说完后点「完成」或麦克风
               </p>
             </div>
           </div>
@@ -850,9 +889,7 @@ export default function ChatInput({
         <div className="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-2 dark:border-blue-900/50 dark:bg-blue-950/40">
           <div className="flex items-center gap-2.5">
             <span className="h-4 w-4 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
-            <p className="text-xs font-medium text-blue-700 dark:text-blue-300">
-              正在识别语音（DeepSeek ASR）…
-            </p>
+            <p className="text-xs font-medium text-blue-700 dark:text-blue-300">正在识别语音…</p>
           </div>
           <button
             type="button"
@@ -959,7 +996,7 @@ export default function ChatInput({
               ? '结束录音并识别'
               : voicePhase === 'transcribing'
                 ? '取消识别'
-                : '语音输入（DeepSeek ASR，最长 120 秒）'
+                : `语音输入（最长 ${ASR_MAX_DURATION_SEC} 秒）`
           }
         >
           {voicePhase === 'transcribing' ? (
@@ -992,8 +1029,8 @@ export default function ChatInput({
       <p className="px-1 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
         <span className="sm:hidden">发送 / 换行 · 麦克风语音输入 · 附件请脱敏</span>
         <span className="hidden sm:inline">
-          Enter 发送 · Shift+Enter 换行 · 点麦克风语音输入（DeepSeek ASR，≤{ASR_MAX_DURATION_SEC}
-          s）· 可拖拽或点回形针上传 .txt(≤{formatSizeMb(MAX_TXT_BYTES)}) / PDF(≤
+          Enter 发送 · Shift+Enter 换行 · 点麦克风语音输入（最长 {ASR_MAX_DURATION_SEC}{' '}
+          秒）· 可拖拽或点回形针上传 .txt(≤{formatSizeMb(MAX_TXT_BYTES)}) / PDF(≤
           {formatSizeMb(MAX_PDF_BYTES)}) / 图片(≤{formatSizeMb(MAX_IMAGE_BYTES)})，最多 {MAX_ATTACHMENTS}{' '}
           个。请注意病历脱敏。
         </span>
