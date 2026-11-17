@@ -242,7 +242,7 @@ export default function SettingsPage() {
                   type="button"
                   onClick={() => testProvider(provider)}
                   disabled={testingId === provider.id}
-                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-blue-300 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:text-slate-300 dark:hover:border-blue-600 dark:hover:text-blue-300"
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-blue-300 hover:text-blue-700 disabled:opacity-50 dark:border-slate-600 dark:text-slate-300 dark:hover:border-blue-600 dark:hover:text-blue-300"
                 >
                   {testingId === provider.id ? '测试中…' : '测试连接'}
                 </button>
@@ -302,7 +302,7 @@ export default function SettingsPage() {
                 return (
                   <label
                     key={scope}
-                    className={`flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors ${
+                    className={`flex hand items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors ${
                       on
                         ? 'border-purple-200 bg-purple-50/80 dark:border-purple-700 dark:bg-purple-900/20'
                         : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-900/40'
@@ -378,7 +378,7 @@ export default function SettingsPage() {
               setDraft(null);
               showToast(factCheckOn ? '已关闭回复前复核' : '已开启回复前复核');
             }}
-            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+            className={`relative inline-flex h-7 w-12 shrink-0 hand items-center rounded-full transition-colors ${
               factCheckOn ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-600'
             }`}
           >

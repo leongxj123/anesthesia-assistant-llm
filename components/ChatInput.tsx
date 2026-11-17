@@ -941,7 +941,7 @@ export default function ChatInput({
           type="button"
           onClick={() => fileInputRef.current?.click()}
           disabled={disabled || voiceBusy || files.length >= MAX_ATTACHMENTS}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-700"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50 dark:hover:bg-slate-700"
           aria-label="添加附件（可多选图片）"
           title="可多选：病历 PDF / 检验单图片（传错可删）"
         >
@@ -977,7 +977,7 @@ export default function ChatInput({
           type="button"
           onClick={toggleVoice}
           disabled={disabled || extracting || hasExtracting}
-          className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+          className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-50 ${
             voicePhase === 'recording'
               ? 'bg-red-600 text-white hover:bg-red-700'
               : voicePhase === 'transcribing'
@@ -1017,7 +1017,7 @@ export default function ChatInput({
           type="button"
           onClick={handleSend}
           disabled={!canSend}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white transition-colors hover:bg-blue-700 disabled:bg-slate-300"
           aria-label="发送"
         >
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">

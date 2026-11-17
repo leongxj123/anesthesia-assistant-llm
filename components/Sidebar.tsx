@@ -139,7 +139,7 @@ export default function Sidebar({ open, conversations, activeId, onSelect, onNew
             <button
               onClick={handleBatchDelete}
               disabled={selected.size === 0}
-              className="rounded-md bg-red-500 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-600 disabled:bg-slate-300 disabled:cursor-not-allowed dark:disabled:bg-slate-600"
+              className="rounded-md bg-red-500 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-600 disabled:bg-slate-300 dark:disabled:bg-slate-600"
             >
               删除 ({selected.size})
             </button>

@@ -132,7 +132,7 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
             <button
               type="button"
               onClick={toggleEnabled}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+              className={`relative inline-flex h-5 w-9 shrink-0 hand items-center rounded-full transition-colors ${
                 isEnabled ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-600'
               }`}
               title={isEnabled ? '点击关闭联网检索' : '点击开启联网检索'}
@@ -172,7 +172,7 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
                     checked ? info.bgColor : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800'
                   }`}
                 >
-                  <label className="flex cursor-pointer items-start gap-2.5">
+                  <label className="flex hand items-start gap-2.5">
                     <input
                       type="checkbox"
                       checked={checked}
@@ -196,7 +196,7 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
                       value={weights[src]}
                       disabled={!isEnabled}
                       onChange={(e) => setWeight(src, Number(e.target.value))}
-                      className="h-1.5 flex-1 cursor-pointer accent-blue-600"
+                      className="h-1.5 flex-1 hand accent-blue-600"
                       aria-label={`${info.label}权重`}
                     />
                     <input
@@ -218,7 +218,7 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
                         const sInfo = METASO_SCOPE_INFO[scope];
                         const on = metasoScopes.includes(scope);
                         return (
-                          <label key={scope} className="flex cursor-pointer items-start gap-2">
+                          <label key={scope} className="flex hand items-start gap-2">
                             <input
                               type="checkbox"
                               checked={on}

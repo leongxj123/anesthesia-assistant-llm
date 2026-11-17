@@ -127,7 +127,7 @@ function badgeClassName(kind: SourceMarkerKind, useTailwind: boolean, clickable:
     ? `src-badge inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-wide align-middle mx-0.5 whitespace-nowrap ${BADGE_TW[kind]}`
     : BADGE_CLASS[kind];
   if (clickable && useTailwind) {
-    return `${base} cursor-pointer hover:brightness-95 hover:shadow-sm transition-all`;
+    return `${base} hand hover:brightness-95 hover:shadow-sm transition-all`;
   }
   return base;
 }

@@ -234,7 +234,7 @@ body {
   margin: 0.75em 0; padding: 0.5em 0.75em; background: #f8fafc;
   border: 1px solid #e2e8f0; border-radius: 6px; font-size: 12px; color: #64748b;
 }
-.reasoning summary { cursor: pointer; font-weight: 600; color: #475569; }
+.reasoning summary { font-weight: 600; color: #475569; }
 .citations { margin-top: 0.85em; }
 .citations h3 { font-size: 0.95rem; margin: 0.5em 0; }
 .citations ol { padding-left: 1.25em; margin: 0.25em 0; }

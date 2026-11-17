@@ -26,6 +26,16 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* 可点控件悬停手型；禁用态为禁止手势 */
+.hand,
+.fact-check-mark-btn {
+  cursor: pointer;
+}
+:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
 /* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
@@ -205,7 +215,6 @@ body {
   border: 0;
   font: inherit;
   color: inherit;
-  cursor: pointer;
   text-align: inherit;
 }
 
