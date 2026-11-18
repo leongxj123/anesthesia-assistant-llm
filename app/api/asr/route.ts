@@ -18,7 +18,10 @@ export async function POST(req: Request) {
     const file = form.get('file');
 
     if (!apiKey) {
-      return Response.json({ error: '未配置 API Key，请在设置中填写' }, { status: 400 });
+      return Response.json(
+        { error: '未配置 API Key：请在设置中填写，或在服务端配置 DEEPSEEK_API_KEY' },
+        { status: 400 }
+      );
     }
     if (!(file instanceof Blob) || file.size === 0) {
       return Response.json({ error: '缺少音频文件（file）' }, { status: 400 });

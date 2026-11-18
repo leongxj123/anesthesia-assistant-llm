@@ -284,10 +284,7 @@ export default function ChatInput({
       setVoiceError('语音输入需要在 HTTPS 或 localhost 下使用');
       return;
     }
-    if (!asrOptions?.apiKey?.trim()) {
-      setVoiceError('请先在设置中填写 API Key，再使用语音输入');
-      return;
-    }
+    // Key 可来自设置页，也可由服务端 DEEPSEEK_API_KEY 兜底（与对话/OCR 一致）
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setVoiceError('当前浏览器不支持麦克风录音');
       return;
@@ -374,7 +371,6 @@ export default function ChatInput({
       setVoicePhase('idle');
     }
   }, [
-    asrOptions?.apiKey,
     clearRecordTimer,
     disabled,
     extracting,
