@@ -11,15 +11,19 @@ export async function POST(req: Request) {
   try {
     const form = await req.formData();
     const apiKeyRaw = form.get('apiKey');
+    // 与 /api/chat 一致：设置页 Key 优先，否则用 Vercel/本机 DEEPSEEK_API_KEY
     const apiKey =
       (typeof apiKeyRaw === 'string' && apiKeyRaw.trim()) ||
-      process.env.DEEPSEEK_API_KEY ||
+      String(process.env.DEEPSEEK_API_KEY || '').trim() ||
       '';
     const file = form.get('file');
 
     if (!apiKey) {
       return Response.json(
-        { error: '未配置 API Key：请在设置中填写，或在服务端配置 DEEPSEEK_API_KEY' },
+        {
+          error:
+            '服务端未读到 DEEPSEEK_API_KEY。请确认 Vercel 变量名正好是 DEEPSEEK_API_KEY，且勾选当前环境（Production/Preview），保存后重新 Deploy',
+        },
         { status: 400 }
       );
     }
