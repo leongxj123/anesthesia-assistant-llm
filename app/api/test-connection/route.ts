@@ -1,3 +1,4 @@
+import { modelEndpoint } from '@/lib/model-endpoint';
 export const runtime = 'edge';
 
 /**
@@ -6,9 +7,7 @@ export const runtime = 'edge';
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const apiUrl =
-      body.apiUrl || process.env.DEEPSEEK_API_URL || 'https://api.deepseek.com/v1/chat/completions';
-    const apiKey = body.apiKey || process.env.DEEPSEEK_API_KEY || '';
+    const { apiUrl, apiKey } = modelEndpoint(body);
     const model = body.model || 'deepseek-chat';
 
     if (!apiKey) {
@@ -17,6 +16,7 @@ export async function POST(req: Request) {
 
     const upstream = await fetch(apiUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
@@ -32,9 +32,9 @@ export async function POST(req: Request) {
     });
 
     if (!upstream.ok) {
-      const errText = await upstream.text();
+      void upstream.body?.cancel().catch(() => {});
       return Response.json(
-        { ok: false, error: `HTTP ${upstream.status}: ${errText.slice(0, 240)}` },
+        { ok: false, error: `HTTP ${upstream.status}` },
         { status: upstream.status }
       );
     }
@@ -50,7 +50,6 @@ export async function POST(req: Request) {
     if (err instanceof Error && err.name === 'AbortError') {
       return Response.json({ ok: false, error: 'aborted' }, { status: 499 });
     }
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return Response.json({ ok: false, error: message }, { status: 500 });
+    return Response.json({ ok: false, error: '无法连接模型服务' }, { status: 502 });
   }
 }

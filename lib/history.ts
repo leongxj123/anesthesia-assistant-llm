@@ -1,8 +1,8 @@
 import { Conversation, ChatMessage, ChatMode } from './types';
 
 const HISTORY_KEY = 'anesthesia-assistant-history';
+const CONVERSATION_PREFIX = HISTORY_KEY + ':conversation:';
 const ACTIVE_CONV_KEY = 'anesthesia-assistant-active-conv';
-const MAX_CONVERSATIONS = 100;
 
 /** 持久化前去掉 base64 图片，OCR 文本已在 content 中，避免撑爆 localStorage */
 export function stripImagesForStorage(messages: ChatMessage[]): ChatMessage[] {
@@ -21,94 +21,141 @@ function sanitizeConversation(conv: Conversation): Conversation {
   };
 }
 
-function readAll(): Conversation[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(HISTORY_KEY);
-    if (!raw) return [];
-    return JSON.parse(raw) as Conversation[];
-  } catch (err) {
-    console.warn('[History] 对话历史数据损坏，已清除:', err);
-    localStorage.removeItem(HISTORY_KEY);
-    return [];
-  }
+/** 浏览器单次 setItem 失败时原值仍在。未保存的修改只暂存于当前标签页。 */
+const pending = new Map<string, Conversation>();
+export type HistorySnapshot = { conversations: Conversation[]; warning: string | null };
+
+function isRecord(value: unknown): value is Conversation {
+  const c = value as Partial<Conversation> | null;
+  return typeof c?.id === 'string' && Array.isArray(c.messages)
+    && c.messages.every(m => typeof m?.content === 'string');
 }
 
-function writeAll(conversations: Conversation[]): void {
-  if (typeof window === 'undefined') return;
-  const payload = conversations.slice(0, MAX_CONVERSATIONS).map(sanitizeConversation);
+function readLegacy(): Conversation[] {
+  const raw = localStorage.getItem(HISTORY_KEY);
+  if (raw === null) return [];
+  const data: unknown = JSON.parse(raw);
+  if (!Array.isArray(data) || !data.every(isRecord)) {
+    throw new Error('无法读取历史记录');
+  }
+  return data;
+}
 
-  const tryWrite = (list: Conversation[]) => {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
-  };
+function conversationKeys() {
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(CONVERSATION_PREFIX)) keys.push(key);
+  }
+  return keys;
+}
 
+// 兼容旧版整表。每次只写本次改动的会话，避免多个标签页同时保存时相互覆盖。
+function readAll(): Conversation[] {
+  if (typeof window === 'undefined') return [];
+  const byId = new Map(readLegacy().map(c => [c.id, c]));
+  for (const key of conversationKeys()) {
+    const raw = localStorage.getItem(key);
+    if (raw === null) continue;
+    const record: unknown = JSON.parse(raw);
+    if (!isRecord(record) || key !== CONVERSATION_PREFIX + record.id) {
+      throw new Error('无法读取会话');
+    }
+    byId.set(record.id, record);
+  }
+  return [...byId.values()];
+}
+
+function mergedHistory(saved: Conversation[]): Conversation[] {
+  return [...pending.values(), ...saved.filter((c) => !pending.has(c.id))]
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+const UNSAVED = '本地存储空间不足或不可用。新修改只保留在当前页面，请先导出重要对话，腾出空间后重试。';
+
+/** 解析失败时保留原始记录，禁止用一个空数组覆盖。 */
+export function loadHistory(retry = false): HistorySnapshot {
+  let saved: Conversation[];
   try {
-    tryWrite(payload);
-  } catch (err) {
-    // QuotaExceeded：逐步丢掉最旧会话再试
-    const isQuota =
-      err instanceof DOMException &&
-      (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED');
-    if (!isQuota) {
-      console.warn('[History] 写入失败:', err);
-      return;
-    }
-    let list = payload;
-    while (list.length > 1) {
-      list = list.slice(0, Math.max(1, Math.floor(list.length / 2)));
-      try {
-        tryWrite(list);
-        console.warn(`[History] 存储空间不足，已裁剪至 ${list.length} 条会话`);
-        return;
-      } catch {
-        /* continue shrinking */
-      }
-    }
+    saved = readAll();
+  } catch {
+    return {
+      conversations: mergedHistory([]),
+      warning: '无法读取本地历史，已保留原始数据。新修改只保留在当前页面，请先导出重要对话。',
+    };
+  }
+  const conversations = mergedHistory(saved);
+  if (retry && pending.size) {
     try {
-      tryWrite(list.slice(0, 1));
+      for (const [id, record] of pending) {
+        localStorage.setItem(CONVERSATION_PREFIX + id, JSON.stringify(record));
+        pending.delete(id);
+      }
     } catch {
-      localStorage.removeItem(HISTORY_KEY);
-      console.warn('[History] 存储空间严重不足，已清空历史');
+      return { conversations, warning: UNSAVED };
     }
   }
+  return { conversations, warning: pending.size ? UNSAVED : null };
 }
 
 export function listConversations(): Conversation[] {
-  return readAll().sort((a, b) => b.updatedAt - a.updatedAt);
+  return loadHistory().conversations;
 }
 
 export function getConversation(id: string): Conversation | undefined {
-  return readAll().find((c) => c.id === id);
+  return listConversations().find((c) => c.id === id);
 }
 
-export function saveConversation(conv: Conversation): void {
-  const all = readAll();
-  const sanitized = sanitizeConversation(conv);
-  const idx = all.findIndex((c) => c.id === sanitized.id);
-  if (idx >= 0) {
-    all[idx] = sanitized;
-  } else {
-    all.unshift(sanitized);
+export function saveConversation(conv: Conversation): HistorySnapshot {
+  if (typeof window === 'undefined') return { conversations: [], warning: null };
+  pending.set(conv.id, sanitizeConversation(conv));
+  return loadHistory(true);
+}
+
+/** 恢复被删除的一组记录，不覆盖其他标签页已恢复的同名记录。 */
+export function restoreConversations(items: Conversation[]): HistorySnapshot {
+  const existing = new Set(loadHistory().conversations.map((c) => c.id));
+  for (const item of items) {
+    if (!existing.has(item.id)) pending.set(item.id, sanitizeConversation(item));
   }
-  writeAll(all);
+  return loadHistory(true);
 }
 
-export function deleteConversation(id: string): void {
-  writeAll(readAll().filter((c) => c.id !== id));
+export function deleteConversation(id: string): boolean {
+  return deleteConversations([id]);
 }
 
-export function deleteConversations(ids: string[]): void {
+export function deleteConversations(ids: string[]): boolean {
   const idSet = new Set(ids);
-  writeAll(readAll().filter((c) => !idSet.has(c.id)));
+  try {
+    // 先移除旧版中的副本，避免删除新记录后又显示旧内容。
+    const saved = readLegacy();
+    const next = saved.filter((c) => !idSet.has(c.id));
+    if (next.length !== saved.length) localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+    for (const id of idSet) {
+      localStorage.removeItem(CONVERSATION_PREFIX + id);
+      pending.delete(id);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export function clearAllConversations(): void {
-  if (typeof window === 'undefined') return;
-  localStorage.removeItem(HISTORY_KEY);
-  localStorage.removeItem(ACTIVE_CONV_KEY);
+export function clearAllConversations(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const keys = conversationKeys();
+    localStorage.removeItem(ACTIVE_CONV_KEY);
+    localStorage.removeItem(HISTORY_KEY);
+    for (const key of keys) localStorage.removeItem(key);
+    pending.clear();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-/** 记住当前打开的会话，离开页面后可自动恢复 */
 export function getActiveConversationId(): string | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -118,13 +165,14 @@ export function getActiveConversationId(): string | null {
   }
 }
 
-export function setActiveConversationId(id: string | null): void {
-  if (typeof window === 'undefined') return;
+export function setActiveConversationId(id: string | null): boolean {
+  if (typeof window === 'undefined') return false;
   try {
     if (id) localStorage.setItem(ACTIVE_CONV_KEY, id);
     else localStorage.removeItem(ACTIVE_CONV_KEY);
+    return true;
   } catch {
-    /* ignore quota / private mode */
+    return false;
   }
 }
 

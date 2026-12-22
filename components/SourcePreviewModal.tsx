@@ -1,16 +1,18 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
+import PanelDialog from '@/components/PanelDialog';
+import { EvidencePassage } from '@/components/EvidenceReview';
+import { ScrollableTable } from '@/components/AnswerSections';
 import remarkGfm from 'remark-gfm';
-import type { Citation } from '@/lib/types';
-import type { SourceMarkerInfo } from '@/lib/source-markers';
+import type { Citation, EvidenceCheck } from '@/lib/types';
+import { evidenceForClaim, type SourceMarkerInfo } from '@/lib/source-markers';
 import { getBuiltinKnowledgeText } from '@/lib/skill-content';
+import { locateCitationPassage } from '@/lib/citation-grounding';
+import { citationProvenance, normalizeDoi } from '@/lib/citation-quality';
 import { normalizeMarkdownEmphasis } from '@/lib/markdown-normalize';
-import {
-  displayCitationTitle,
-  formatCitationSnippetForDisplay,
-} from '@/lib/citation-utils';
+import { citationAuthors, citationDate, displayCitationTitle } from '@/lib/citation-utils';
 import {
   locateSkillPassages,
   splitHighlightedText,
@@ -20,6 +22,7 @@ import {
 export interface SourcePreviewState {
   info: SourceMarkerInfo;
   citations: Citation[];
+  evidenceChecks?: EvidenceCheck[];
   /** 复核划线点开时附带的问题说明 */
   factCheckIssue?: { quote?: string; what: string; action: string };
   /** 本轮检索到的图片/视频（证据不足预览旁路展示；需用户开启对应 scope） */
@@ -54,9 +57,16 @@ function sourceLabel(c: Citation): string {
   return '文献';
 }
 
-function CitationCard({ citation, index }: { citation: Citation; index: number }) {
+function CitationCard({ citation, index, claim, checks = [] }: {
+  citation: Citation; index: number; claim?: string; checks?: EvidenceCheck[];
+}) {
+  const { items, exact } = evidenceForClaim(checks, index, claim);
+  const passage = !items.length && claim && locateCitationPassage(claim, citation);
   const title = displayCitationTitle(citation);
-  const snippetMd = formatCitationSnippetForDisplay(citation.snippet || '');
+  const abstract = citation.abstract?.trim();
+  const snippet = citation.excerptOmitted ? undefined : citation.snippet?.trim();
+  const showSnippet = snippet && snippet !== citation.title.trim() && !abstract?.startsWith(snippet);
+  const doi = normalizeDoi(citation.doi);
   const showRawTitle =
     citation.title &&
     citation.title.trim() !== title &&
@@ -68,12 +78,13 @@ function CitationCard({ citation, index }: { citation: Citation; index: number }
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-600 dark:bg-slate-900">
       <div className="mb-1 flex flex-wrap items-center gap-1.5">
-        <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-900/50 dark:text-blue-300">
+        <span className="rounded bg-blue-100 px-1.5 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/50 dark:text-blue-300">
           [{index}]
         </span>
-        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
           {sourceLabel(citation)}
         </span>
+        <span className="text-xs text-slate-600 dark:text-slate-300">{citationProvenance(citation)}</span>
       </div>
       {citation.link ? (
         <a
@@ -88,20 +99,37 @@ function CitationCard({ citation, index }: { citation: Citation; index: number }
         <p className="text-sm font-medium text-slate-800 dark:text-slate-100">{title}</p>
       )}
       {showRawTitle && (
-        <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-400" title={citation.title}>
+        <p className="mt-0.5 line-clamp-2 text-xs text-slate-600 dark:text-slate-400" title={citation.title}>
           抓取标题：{citation.title}
         </p>
       )}
-      <div className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-slate-400">
+      <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-300">
         {citation.authors && citation.authors.length > 0 && (
-          <span>
-            {citation.authors.slice(0, 3).join(', ')}
-            {citation.authors.length > 3 ? ' et al.' : ''}
-          </span>
+          <span>{citationAuthors(citation, 3)}</span>
         )}
         {citation.journal && citation.journal !== title && <span>{citation.journal}</span>}
-        {citation.date && <span>{citation.date}</span>}
-        {citation.pmid && <span>PMID:{citation.pmid}</span>}
+        {citation.date && <span>{citationDate(citation)}</span>}
+        {citation.publicationTypes?.length ? <span>{citation.publicationTypes.join(' · ')}</span> : null}
+        {citation.pmid && (
+          <a
+            href={'https://pubmed.ncbi.nlm.nih.gov/' + encodeURIComponent(citation.pmid) + '/'}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-blue-700 hover:underline dark:text-blue-300"
+          >
+            PMID {citation.pmid}
+          </a>
+        )}
+        {doi && (
+          <a
+            href={'https://doi.org/' + doi.split('/').map(encodeURIComponent).join('/')}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="break-all text-blue-700 hover:underline dark:text-blue-300"
+          >
+            DOI {doi}
+          </a>
+        )}
       </div>
 
       {asImage && thumb && (
@@ -148,12 +176,67 @@ function CitationCard({ citation, index }: { citation: Citation; index: number }
         </div>
       )}
 
-      {snippetMd && (
-        <div className="chat-markdown mt-2 max-h-[50vh] overflow-auto rounded-md border border-slate-100 bg-slate-50/80 p-2.5 text-xs leading-relaxed text-slate-700 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-200">
-          <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>
-            {normalizeMarkdownEmphasis(snippetMd)}
-          </ReactMarkdown>
+      {citation.pdfStatus && citation.pdfStatus !== 'read' && (
+        <p className="mt-2 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
+          {citation.pdfStatus === 'mismatch' ? 'PDF 与题录不符，未采用该文件。'
+            : citation.pdfStatus === 'partial' ? '仅读取部分 PDF 内容，其他页面可能含有限制条件。'
+            : '未取得可核对的 PDF 正文。'}
+        </p>
+      )}
+      {items.length > 0 && !exact && (
+        <p className="mt-3 text-sm text-amber-900 dark:text-amber-200">
+          未能与当前片段逐字对应。下方列出这篇文献在本条回复中的相关核对结果。
+        </p>
+      )}
+      {items.map((item, i) => (
+        <EvidencePassage citation={citation} check={item} showClaim={!exact} key={i} />
+      ))}
+      {items.length === 0 && !asImage && !asVideo && (
+        <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">尚无这条引用的逐句核对结果。</p>
+      )}
+      {passage && (
+        <div className="mt-3 rounded-md border-l-2 border-blue-400 bg-blue-50 p-2.5 text-sm dark:bg-blue-950/40">
+          <p className="font-semibold text-blue-800 dark:text-blue-200">词语匹配片段 · 仅供定位</p>
+          <blockquote className="mt-1 whitespace-pre-wrap break-words leading-relaxed">{passage}</blockquote>
         </div>
+      )}
+
+      {abstract && (
+        <div className="mt-3 space-y-1 rounded-md bg-slate-50 p-2.5 text-sm leading-relaxed text-slate-700 dark:bg-slate-950/60 dark:text-slate-200">
+          <p className="font-semibold">文献摘要</p>
+          {abstract.length > 320 ? (
+            <details className="group">
+              <summary className="min-h-11 cursor-pointer list-none py-2">
+                <span className="mb-1.5 block whitespace-pre-wrap break-words group-open:hidden">
+                  {abstract.slice(0, 320)}…
+                </span>
+                <span className="text-blue-700 group-open:hidden dark:text-blue-300">展开完整摘要</span>
+                <span className="hidden text-blue-700 group-open:inline dark:text-blue-300">收起摘要</span>
+              </summary>
+              <p className="mt-1.5 whitespace-pre-wrap break-words">{abstract}</p>
+            </details>
+          ) : (
+            <p className="whitespace-pre-wrap break-words">{abstract}</p>
+          )}
+        </div>
+      )}
+      {showSnippet && (
+        <details className="mt-2 rounded-md bg-slate-50 px-2.5 text-sm leading-relaxed text-slate-700 dark:bg-slate-950/60 dark:text-slate-200">
+          <summary className="min-h-11 cursor-pointer py-2.5 font-semibold">检索摘录 · 可能存在识别错误</summary>
+          <p className="whitespace-pre-wrap break-words pb-2.5">{snippet}</p>
+        </details>
+      )}
+      {citation.excerptOmitted && (
+        <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          检索摘录未能在单页完整复现，已隐藏。请以 PDF 页面为准。
+        </p>
+      )}
+      {!abstract && !showSnippet && !asImage && !asVideo && !items.some((c) => c.basis === 'pdf' && c.quote) && (
+        <p className="mt-2 rounded-md bg-amber-50 px-2.5 py-2 text-sm leading-relaxed text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          {citation.pdfUrl && (citation.pdfStatus === 'read' || citation.pdfStatus === 'partial')
+            ? <a href={citation.pdfUrl} target="_blank" rel="noopener noreferrer" className="underline">未能定位支持原句，请打开 PDF 核对。</a>
+            : '仅有题录，未获取摘要或摘录。请在文献页面核对具体数值和结论。'}
+        </p>
       )}
     </div>
   );
@@ -192,7 +275,7 @@ function MediaStrip({ items }: { items: Citation[] }) {
                   ▶
                 </span>
               )}
-              <span className="absolute inset-x-0 bottom-0 truncate bg-black/55 px-1.5 py-0.5 text-[10px] text-white">
+              <span className="absolute inset-x-0 bottom-0 truncate bg-black/55 px-1.5 py-0.5 text-xs text-white">
                 {c.title}
               </span>
             </a>
@@ -206,7 +289,7 @@ function MediaStrip({ items }: { items: Citation[] }) {
 function HighlightedPassage({ text, hitTerms }: { text: string; hitTerms: string[] }) {
   const parts = splitHighlightedText(wrapHitsForDisplay(text, hitTerms));
   return (
-    <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+    <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-200">
       {parts.map((p, i) =>
         p.hit ? (
           <mark
@@ -261,8 +344,8 @@ export default function SourcePreviewModal({
 }) {
   const [skillQuery, setSkillQuery] = useState('');
   const [showFullSkill, setShowFullSkill] = useState(false);
-  const locateRef = useRef<HTMLDivElement>(null);
-  const skillFull = useMemo(() => getBuiltinKnowledgeText(), []);
+  const isSkill = preview?.info.kind === 'skill';
+  const skillFull = useMemo(() => isSkill ? getBuiltinKnowledgeText() : '', [isSkill]);
 
   const located = useMemo(() => {
     if (!preview || preview.info.kind !== 'skill') return [];
@@ -274,120 +357,100 @@ export default function SourcePreviewModal({
     [skillFull, skillQuery]
   );
 
-  useEffect(() => {
-    if (!preview) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [preview, onClose]);
-
-  useEffect(() => {
-    setSkillQuery('');
-    setShowFullSkill(false);
-  }, [preview]);
-
-  useEffect(() => {
-    if (preview?.info.kind === 'skill' && located.length > 0) {
-      // 打开后滚到定位区
-      requestAnimationFrame(() => {
-        locateRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      });
-    }
-  }, [preview, located.length]);
-
   if (!preview) return null;
 
   const { info, citations, factCheckIssue, mediaCitations = [] } = preview;
-  const refCards = info.refIndices
+  const refIndices = [...new Set(info.refIndices)];
+  const refCards = refIndices
     .map((n) => ({ n, c: citations[n - 1] }))
     .filter((x): x is { n: number; c: Citation } => !!x.c);
 
-  const missingRefs = info.refIndices.filter((n) => !citations[n - 1]);
+  const missingRefs = refIndices.filter((n) => !citations[n - 1]);
+  const references = (
+    <div className="space-y-3">
+      {refCards.map(({ n, c }) => (
+        <CitationCard key={n} citation={c} index={n} claim={info.contextHint} checks={preview.evidenceChecks} />
+      ))}
+      {missingRefs.length > 0 && (
+        <p className="text-xs text-amber-700 dark:text-amber-300">
+          当前消息缺少编号为 {missingRefs.join('、')} 的文献，无法核对。
+        </p>
+      )}
+    </div>
+  );
 
   const title = factCheckIssue
-    ? '复核待核说明'
+    ? '待核问题与相关文献'
     : info.kind === 'ref'
-      ? '参考文献原文'
+      ? '参考文献与引用依据'
       : info.kind === 'skill'
-        ? 'Skill / 内置知识（已定位）'
+        ? (located.length ? '内置知识（已定位）' : '内置知识检索')
         : info.kind === 'expert'
           ? '证据不足 / 未核实说明'
           : '来源说明';
 
   return (
-    <div
-      className="fixed inset-0 z-[80] flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4"
-      onClick={onClose}
-      role="presentation"
-    >
-      <div
-        role="dialog"
-        aria-modal
-        aria-label={title}
-        className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-t-2xl border border-slate-200 bg-slate-50 shadow-xl dark:border-slate-700 dark:bg-slate-900 sm:rounded-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-700">
+    <PanelDialog label={title} onClose={onClose}>
+      <div className="source-preview-panel flex flex-col overflow-hidden bg-slate-50 shadow-xl dark:bg-slate-900">
+        <div className="source-preview-header flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-100">{title}</h2>
-            <p className="mt-0.5 truncate text-[11px] text-slate-400" title={info.full}>
+            <h2 className="text-base font-semibold text-slate-800 dark:text-slate-100">{title}</h2>
+            <p className="mt-0.5 truncate text-xs text-slate-600 dark:text-slate-400" title={info.full}>
               {info.full}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800"
+            className="min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-slate-800"
           >
             关闭
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-          {info.kind === 'ref' && (
+        <div className="source-preview-body min-h-0 overflow-y-auto overscroll-contain" tabIndex={0} role="region" aria-label="来源详情">
+          {!factCheckIssue && info.kind === 'ref' && (
             <div className="space-y-3">
-              {refCards.length === 0 ? (
-                <p className="text-sm text-slate-500">
-                  本条消息未附带对应编号文献（可能已被过滤或未检索到）。标记：{info.label}
-                </p>
-              ) : (
-                refCards.map(({ n, c }) => <CitationCard key={n} citation={c} index={n} />)
+              {info.contextHint && (
+                <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-sm text-blue-950 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-100">
+                  <p className="font-semibold">对应正文</p>
+                  <blockquote className="mt-1 whitespace-pre-wrap break-words leading-relaxed">
+                    {info.contextHint}
+                  </blockquote>
+                </div>
               )}
-              {missingRefs.length > 0 && (
-                <p className="text-xs text-amber-600 dark:text-amber-400">
-                  编号 {missingRefs.join(', ')} 在本条引用列表中不存在。
-                </p>
+              {refIndices.length === 0 && (
+                <p className="text-sm text-slate-600 dark:text-slate-400">未找到可核对的文献编号。</p>
               )}
+              {preview.evidenceChecks?.length ? (
+                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  以下为自动核对结果。请结合原文上下文确认适用人群、剂量与限制条件。
+                </p>
+              ) : null}
+              {references}
             </div>
           )}
 
-          {info.kind === 'skill' && (
+          {!factCheckIssue && info.kind === 'skill' && (
             <div className="space-y-4">
               {info.contextHint && (
                 <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-950">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
                     来自会诊正文的上下文
                   </p>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                     {info.contextHint}
                   </p>
                 </div>
               )}
 
-              <div ref={locateRef} className="space-y-2">
+              <div className="space-y-2">
                 <p className="text-xs font-medium text-indigo-700 dark:text-indigo-300">
                   已定位到的内置知识片段
                   {located.length > 0 ? `（${located.length}）` : ''}
                 </p>
                 {located.length === 0 ? (
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
                     未能根据上下文自动命中具体条目，可在下方搜索全文（如「嗜铬」「酚苄明」）。
                   </p>
                 ) : (
@@ -402,7 +465,7 @@ export default function SourcePreviewModal({
                     >
                       <div className="mb-1.5 flex flex-wrap items-center gap-2">
                         {idx === 0 && (
-                          <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-xs font-semibold text-white">
                             最相关
                           </span>
                         )}
@@ -419,8 +482,9 @@ export default function SourcePreviewModal({
               <div className="border-t border-slate-200 pt-3 dark:border-slate-700">
                 <button
                   type="button"
+                  aria-expanded={showFullSkill}
                   onClick={() => setShowFullSkill((v) => !v)}
-                  className="text-xs font-medium text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-300"
+                  className="min-h-11 text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300"
                 >
                   {showFullSkill ? '收起全文浏览' : '浏览 / 搜索完整内置知识'}
                 </button>
@@ -430,11 +494,12 @@ export default function SourcePreviewModal({
                       type="search"
                       value={skillQuery}
                       onChange={(e) => setSkillQuery(e.target.value)}
+                      aria-label="搜索内置知识"
                       placeholder="搜索内置知识…"
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-400 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base focus:border-indigo-400 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100"
                     />
-                    <div className="chat-markdown rounded-lg border border-indigo-100 bg-white p-3 text-xs dark:border-indigo-900 dark:bg-slate-950">
-                      <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>
+                    <div className="chat-markdown rounded-lg border border-indigo-100 bg-white p-3 text-sm dark:border-indigo-900 dark:bg-slate-950">
+                      <ReactMarkdown components={{ table: ScrollableTable }} remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>
                         {normalizeMarkdownEmphasis(skillFiltered)}
                       </ReactMarkdown>
                     </div>
@@ -446,19 +511,24 @@ export default function SourcePreviewModal({
 
           {(info.kind === 'expert' || factCheckIssue) && (
             <div className="space-y-3 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
+              {factCheckIssue && !factCheckIssue.quote && !info.contextHint && (
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  未能唯一定位原句，请结合正文上下文核对这条意见。
+                </p>
+              )}
               {(factCheckIssue?.quote || info.contextHint) && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs dark:border-amber-800 dark:bg-amber-950/30">
+                <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-sm dark:border-amber-800 dark:bg-amber-950/30">
                   <p className="font-semibold text-amber-800 dark:text-amber-200">
-                    {factCheckIssue ? '划线原文' : '对应正文'}
+                    {factCheckIssue ? '待核对原句' : '对应正文'}
                   </p>
-                  <p className="mt-1 text-amber-900/80 dark:text-amber-100/80">
+                  <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] text-amber-900/80 dark:text-amber-100/80">
                     {factCheckIssue?.quote || info.contextHint}
                   </p>
                 </div>
               )}
 
               {factCheckIssue && (
-                <div className="space-y-1.5 rounded-lg border border-amber-200 bg-white px-3 py-2.5 text-xs dark:border-amber-800 dark:bg-slate-950">
+                <div className="space-y-1.5 rounded-lg border border-amber-200 bg-white px-3 py-2.5 text-sm dark:border-amber-800 dark:bg-slate-950">
                   <p>
                     <span className="font-semibold text-amber-800 dark:text-amber-200">问题：</span>
                     {factCheckIssue.what}
@@ -469,24 +539,22 @@ export default function SourcePreviewModal({
                       {factCheckIssue.action}
                     </p>
                   )}
-                  <p className="text-[11px] text-slate-500">系统未改写正文；请医师按科室规范核对后采信。</p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">正文保持原样，请人工核对后采信。</p>
                 </div>
               )}
 
+              {factCheckIssue && refIndices.length > 0 && (
+                <section className="space-y-2">
+                  <h3 className="text-xs font-semibold">复核涉及的文献</h3>
+                  {references}
+                </section>
+              )}
+
               {!factCheckIssue && (
-                <div className="space-y-2 text-xs leading-relaxed sm:text-sm">
-                  <p>
-                    本条<strong>没有</strong>可核对的编号文献或 Skill 条目支撑——属于模型推断或惯例写法，系统因此标为「证据不足/未核实」，而不是「专家经验」。
-                  </p>
-                  <p>
-                    会诊依据三选一：① <code className="text-[11px]">[参考文献 k]</code>；② Skill
-                    内置知识；③ 两者皆无 →{' '}
-                    <code className="text-[11px]">[来源: 证据不足/未核实]</code>
-                    。请勿把此类内容当作权威专家意见采信。
-                  </p>
-                  <p className="text-slate-500">
-                    例如「术后每 2~4 h 测血糖」：机制或风险可有文献，具体频次常无硬证据 →
-                    应标证据不足，并由医师按科室规范决定。
+                <div className="space-y-2 text-sm leading-relaxed">
+                  <p>这处表述缺少可核对的直接依据。请查阅原始指南或研究，确认适用条件后再作判断。</p>
+                  <p className="text-slate-600 dark:text-slate-400">
+                    涉及剂量、用药途径、时间窗或禁忌证时，请逐项核实，勿直接据此调整诊疗方案。
                   </p>
                 </div>
               )}
@@ -495,21 +563,21 @@ export default function SourcePreviewModal({
             </div>
           )}
 
-          {(info.kind === 'guide' || info.kind === 'other') && (
+          {!factCheckIssue && (info.kind === 'guide' || info.kind === 'other') && (
             <div className="space-y-2 text-sm text-slate-700 dark:text-slate-200">
               {info.contextHint && (
-                <p className="rounded-lg bg-slate-100 px-3 py-2 text-xs dark:bg-slate-800">
+                <p className="rounded-lg bg-slate-100 px-3 py-2 text-sm dark:bg-slate-800">
                   对应正文：{info.contextHint}
                 </p>
               )}
-              <p>模型标注的来源名称如下（系统未内嵌该指南全文，请自行核对权威原文）：</p>
-              <p className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-950">
+              <p>此处仅有模型标注的来源名称，未定位到可以核对的原文。</p>
+              <p className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-950">
                 {info.sourceText || info.full}
               </p>
             </div>
           )}
         </div>
       </div>
-    </div>
+    </PanelDialog>
   );
 }

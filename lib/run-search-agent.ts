@@ -1,19 +1,20 @@
 import {
   AssistantToolMessage,
   TOOL_AGENT_SYSTEM,
+  SearchToolError,
   ToolTraceItem,
   buildSearchTools,
   executeToolCall,
   type ToolExecutor,
 } from './agent-tools';
-import { isJunkCitation, normalizeCitationUrl } from './citation-quality';
+import { dedupeCitationsByUrl, isJunkCitation } from './citation-quality';
+import { fetchSearchJson, SearchRequestError } from './search-request';
 import { Citation, LiteratureSource } from './types';
 
 export type SearchAgentResult = {
   citations: Citation[];
-  metasoContent: string;
-  agentSummary: string;
   toolTrace: ToolTraceItem[];
+  interruption?: string;
 };
 
 type ProviderCreds = {
@@ -21,6 +22,28 @@ type ProviderCreds = {
   apiKey?: string;
   model?: string;
 };
+
+/** 同轮秘塔查询串行，同词共享请求。每个请求内部还会并发检索多个范围。 */
+function roundExecutor(executor: ToolExecutor, signal?: AbortSignal): ToolExecutor {
+  const requests = new Map<string, ReturnType<ToolExecutor['metasoSearch']>>();
+  let tail: Promise<unknown> = Promise.resolve();
+  return {
+    ...executor,
+    metasoSearch(query) {
+      const existing = requests.get(query);
+      if (existing) return existing;
+      const run = () => {
+        signal?.throwIfAborted();
+        return executor.metasoSearch(query);
+      };
+      // 前一个查询失败时仍可继续，用户取消时不再发起排队中的请求。
+      const request = tail.then(run, run);
+      requests.set(query, request);
+      tail = request;
+      return request;
+    },
+  };
+}
 
 /**
  * DeepSeek Tool Calls 检索 Agent：规划 → 调工具 → 再规划，最多 maxRounds 轮
@@ -34,6 +57,7 @@ export async function runSearchAgent(options: {
   executor: ToolExecutor;
   maxRounds?: number;
   onTrace?: (item: ToolTraceItem) => void;
+  onSearch?: (round: number, sources: string[]) => void;
   signal?: AbortSignal;
 }): Promise<SearchAgentResult> {
   const { userInput, conversationContext, sources, provider, executor, onTrace, signal } = options;
@@ -42,7 +66,7 @@ export async function runSearchAgent(options: {
   const tools = buildSearchTools(sources);
 
   if (tools.length === 0) {
-    return { citations: [], metasoContent: '', agentSummary: '', toolTrace: [] };
+    return { citations: [], toolTrace: [] };
   }
 
   const userPrompt = conversationContext?.trim()
@@ -62,60 +86,59 @@ export async function runSearchAgent(options: {
     { role: 'user', content: userPrompt },
   ];
 
-  const citations: Citation[] = [];
-  let metasoContent = '';
+  const candidates: Citation[] = [];
+  const allowed = new Set(tools.map(({ function: tool }) => tool.name));
   const toolTrace: ToolTraceItem[] = [];
-  let agentSummary = '';
 
-  const pushCitation = (list: Citation[]) => {
-    for (const c of list) {
-      if (!c.link || isJunkCitation(c)) continue;
-      const key = normalizeCitationUrl(c.link);
-      if (!key) continue;
-      if (citations.some((e) => normalizeCitationUrl(e.link) === key)) continue;
-      citations.push(c);
-    }
-  };
-
-  for (let round = 0; round < maxRounds; round++) {
-    if (signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-
-    const body: Record<string, unknown> = {
+  let interruption: string | undefined;
+  const model = provider?.model;
+  const requestRound = async (): Promise<AssistantToolMessage> => {
+    const body = {
       messages,
       tools,
       temperature: 0.2,
+      apiUrl: provider?.apiUrl,
+      apiKey: provider?.apiKey,
+      model: model && /reasoner|flash/i.test(model) ? 'deepseek-chat' : model,
     };
-    if (provider?.apiUrl) body.apiUrl = provider.apiUrl;
-    if (provider?.apiKey) body.apiKey = provider.apiKey;
-    // tool calling 用 chat 更稳；reasoner/flash 也改走 chat
-    if (provider?.model) {
-      const m = provider.model.toLowerCase();
-      body.model = m.includes('reasoner') || m.includes('flash') ? 'deepseek-chat' : provider.model;
-    }
-
-    const res = await fetch('/api/tool-round', {
+    const data = await fetchSearchJson<{ message?: AssistantToolMessage }>('/api/tool-round', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal,
-    });
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error((err as { error?: string }).error || `Tool round HTTP ${res.status}`);
+    }, 35_000);
+    const message = data?.message;
+    if (!message ||
+        (message.tool_calls != null && !Array.isArray(message.tool_calls)) ||
+        message.tool_calls?.some((call) => !call?.id || typeof call.function?.name !== 'string') ||
+        (!message.tool_calls?.length && (typeof message.content !== 'string' || !message.content.trim()))) {
+      throw new SearchToolError('未收到有效的检索计划或结束标记');
     }
+    return message;
+  };
 
-    const data = await res.json();
-    const message = data.message as AssistantToolMessage | null;
-    if (!message) break;
+  const describeInterruption = (err: unknown) => {
+    signal?.throwIfAborted();
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    const cause = err instanceof SearchRequestError
+      ? `HTTP ${err.status}，${err.message}`
+      : err instanceof SearchToolError ? err.message : '请求失败或响应格式异常';
+    return `检索规划中断（${cause}）${candidates.length ? '，已保留前面取得的候选文献' : ''}`;
+  };
 
-    const toolCalls = message.tool_calls || [];
-    if (toolCalls.length === 0) {
-      agentSummary = String(message.content || '').trim();
+  for (let round = 0; round < maxRounds; round++) {
+    signal?.throwIfAborted();
+    let message: AssistantToolMessage;
+    try {
+      message = await requestRound();
+    } catch (err) {
+      interruption = describeInterruption(err);
+      if (!toolTrace.length) throw new SearchToolError(interruption);
       break;
     }
+    signal?.throwIfAborted();
+    const toolCalls = message.tool_calls || [];
+    if (toolCalls.length === 0) break;
 
     // 追加 assistant tool_calls 消息（官方多轮要求）
     messages.push({
@@ -124,17 +147,30 @@ export async function runSearchAgent(options: {
       tool_calls: toolCalls,
     });
 
-    // 同轮多工具并发请求，按原始 tool_calls 顺序回写，缩短总等待
-    const results = await Promise.all(toolCalls.map((call) => executeToolCall(call, executor)));
+    // 各来源仍可并行，按原始 tool_calls 顺序逐一回写，包括合并的重复查询。
+    const current = roundExecutor(executor, signal);
+    const channel: Record<string, string> = {
+      metaso_scholar_search: '秘塔', pubmed_search: 'PubMed',
+      deepseek_web_search: 'DeepSeek', deepseek_web_fetch: '网页正文',
+    };
+    options.onSearch?.(round + 1, [...new Set(toolCalls.flatMap(({ function: fn }) =>
+      allowed.has(fn.name) && channel[fn.name] ? [channel[fn.name]] : []))]);
+    // 即使模型返回了未启用的工具，也只能回写失败。保留 ID 以便后续规划继续。
+    const results = await Promise.all(toolCalls.map((call) => {
+      if (allowed.has(call.function.name)) return executeToolCall(call, current);
+      return {
+        content: JSON.stringify({ error: '该工具未启用，请仅使用本轮提供的检索工具' }),
+        citations: [],
+        trace: { name: call.function.name, args: {}, ok: false, summary: '已跳过未启用的检索工具' },
+      };
+    }));
+    signal?.throwIfAborted();
     for (let i = 0; i < toolCalls.length; i++) {
       const call = toolCalls[i];
       const result = results[i];
       toolTrace.push(result.trace);
       onTrace?.(result.trace);
-      pushCitation(result.citations);
-      if (result.metasoContent) {
-        metasoContent += (metasoContent ? '\n\n---\n\n' : '') + result.metasoContent;
-      }
+      candidates.push(...result.citations.filter((item) => item.link && !isJunkCitation(item)));
       messages.push({
         role: 'tool',
         tool_call_id: call.id,
@@ -143,52 +179,6 @@ export async function runSearchAgent(options: {
     }
   }
 
-  // 打满轮次仍无文字小结时，强制无工具收束一轮，避免空 summary
-  if (!agentSummary.trim() && (citations.length > 0 || toolTrace.length > 0 || metasoContent)) {
-    if (signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    const wrapMessages = [
-      ...messages,
-      {
-        role: 'user',
-        content:
-          '请根据已收集的工具结果，用中文输出：3–6 条「麻醉核心关注点」+ 检索小结（若有证据冲突须单列）。不要再调用任何工具。',
-      },
-    ];
-    const wrapBody: Record<string, unknown> = {
-      messages: wrapMessages,
-      temperature: 0.2,
-    };
-    if (provider?.apiUrl) wrapBody.apiUrl = provider.apiUrl;
-    if (provider?.apiKey) wrapBody.apiKey = provider.apiKey;
-    if (provider?.model) {
-      const m = provider.model.toLowerCase();
-      wrapBody.model = m.includes('reasoner') || m.includes('flash') ? 'deepseek-chat' : provider.model;
-    }
-
-    try {
-      const wrapRes = await fetch('/api/tool-round', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(wrapBody),
-        signal,
-      });
-      if (wrapRes.ok) {
-        const wrapData = await wrapRes.json();
-        const wrapMsg = wrapData.message as AssistantToolMessage | null;
-        const text = String(wrapMsg?.content || '').trim();
-        if (text) agentSummary = text;
-      }
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') throw err;
-      // 收束失败不阻断主流程
-    }
-
-    if (!agentSummary.trim()) {
-      agentSummary = `已完成 ${toolTrace.length} 次工具调用，汇总 ${citations.length} 条候选文献；请结合过滤后的引用生成意见。`;
-    }
-  }
-
-  return { citations, metasoContent, agentSummary, toolTrace };
+  signal?.throwIfAborted();
+  return { citations: dedupeCitationsByUrl(candidates), toolTrace, interruption };
 }

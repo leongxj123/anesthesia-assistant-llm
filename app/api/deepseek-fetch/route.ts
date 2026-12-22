@@ -1,3 +1,5 @@
+import { fetchSearchJson, publicPageUrl, SearchRequestError, searchErrorResponse } from '@/lib/search-request';
+
 export const runtime = 'edge';
 
 const FETCH_URL = 'https://api.deepseek.com/v1/tools/fetch';
@@ -6,40 +8,33 @@ const FETCH_URL = 'https://api.deepseek.com/v1/tools/fetch';
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const apiKey = body.apiKey || process.env.DEEPSEEK_API_KEY || '';
-    const url = String(body.url || '').trim();
+    const key = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+    const apiKey = key || process.env.DEEPSEEK_API_KEY?.trim();
+    const url = typeof body?.url === 'string' ? body.url.trim() : '';
 
-    if (!apiKey) {
-      return Response.json({ error: '未配置 DeepSeek API Key' }, { status: 400 });
-    }
-    if (!/^https?:\/\//i.test(url) || url.length > 8192) {
-      return Response.json({ error: '无效的 URL' }, { status: 400 });
-    }
+    if (!apiKey) throw SearchRequestError.fromReason(400, 'missing_key');
+    if (!publicPageUrl(url)) throw SearchRequestError.fromReason(400, 'invalid_url');
 
-    const upstream = await fetch(FETCH_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
+    const data = await fetchSearchJson<{ title?: string; content?: string; error?: unknown }>(
+      FETCH_URL,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ url }),
+        signal: req.signal,
       },
-      body: JSON.stringify({ url }),
-    });
-
-    if (!upstream.ok) {
-      const errText = await upstream.text();
-      return Response.json(
-        { error: `DeepSeek Fetch 失败: ${upstream.status} - ${errText.slice(0, 300)}` },
-        { status: upstream.status }
-      );
-    }
-
-    const data = await upstream.json();
+      15_000
+    );
+    if (data?.error) throw SearchRequestError.fromReason(502, 'fetch_failed');
+    if (typeof data?.content !== 'string' || !data.content.trim()) throw SearchRequestError.fromReason(502, 'empty_page');
     return Response.json({
-      title: data.title || '',
-      content: data.content || '',
+      title: typeof data.title === 'string' ? data.title : '',
+      content: data.content,
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return Response.json({ error: message }, { status: 500 });
+  } catch (err) {
+    return searchErrorResponse(err, 'DeepSeek 网页抓取');
   }
 }

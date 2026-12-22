@@ -1,3 +1,7 @@
+import { modelEndpoint } from '@/lib/model-endpoint';
+import { fetchSearchJson, SearchRequestError, searchErrorResponse } from '@/lib/search-request';
+import type { AssistantToolMessage } from '@/lib/agent-tools';
+
 export const runtime = 'edge';
 
 /**
@@ -7,8 +11,7 @@ export const runtime = 'edge';
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const apiUrl = body.apiUrl || process.env.DEEPSEEK_API_URL || 'https://api.deepseek.com/v1/chat/completions';
-    const apiKey = body.apiKey || process.env.DEEPSEEK_API_KEY || '';
+    const { apiUrl, apiKey } = modelEndpoint(body);
     const model = body.model || 'deepseek-chat';
     const messages = body.messages;
     const tools = body.tools;
@@ -26,36 +29,35 @@ export async function POST(req: Request) {
       stream: false,
       temperature: typeof body.temperature === 'number' ? body.temperature : 0.2,
     };
-    // 允许无 tools：用于末轮强制收束小结（不再 function calling）
     if (Array.isArray(tools) && tools.length > 0) {
       payload.tools = tools;
     }
 
-    const upstream = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+    const data = await fetchSearchJson<{ choices?: Array<{ finish_reason?: string; message?: AssistantToolMessage }> }>(
+      apiUrl,
+      {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(payload),
+        signal: req.signal,
       },
-      body: JSON.stringify(payload),
-      signal: req.signal,
-    });
-
-    if (!upstream.ok) {
-      const errText = await upstream.text();
-      return Response.json(
-        { error: `Tool round 失败: ${upstream.status} - ${errText.slice(0, 400)}` },
-        { status: upstream.status }
-      );
+      30_000
+    );
+    const choice = data?.choices?.[0];
+    if (choice?.finish_reason && !['stop', 'tool_calls'].includes(choice.finish_reason)) {
+      throw new SearchRequestError(502, '检索计划未正常结束');
     }
-
-    const data = await upstream.json();
-    return Response.json({ message: data.choices?.[0]?.message || null, raw: data });
-  } catch (err: unknown) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      return Response.json({ error: 'aborted' }, { status: 499 });
+    const message = choice?.message;
+    if (!message || (message.tool_calls != null && !Array.isArray(message.tool_calls)) ||
+        (!message.tool_calls?.length && (typeof message.content !== 'string' || !message.content.trim()))) {
+      throw new SearchRequestError(502, '模型未返回有效的检索计划或结束标记');
     }
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return Response.json({ error: message }, { status: 500 });
+    return Response.json({ message });
+  } catch (err) {
+    return searchErrorResponse(err, '检索规划');
   }
 }

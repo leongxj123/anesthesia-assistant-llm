@@ -59,18 +59,44 @@ body {
   background: #94a3b8;
 }
 
-/* Markdown table styling inside chat messages */
+/* Message content must shrink inside the chat column, including unbroken URLs. */
+.message-user,
+.message-answer,
+.chat-markdown,
+.source-preview-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-markdown {
+  line-height: 1.8;
+}
+
+.message-table-scroll {
+  max-width: 100%;
+  margin: 0.875rem 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border-radius: 0.5rem;
+  border: 1px solid #cbd5e1;
+}
+
+.dark .message-table-scroll {
+  border-color: #475569;
+}
 .chat-markdown table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.5rem 0;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
+  line-height: 1.6;
 }
 
 .chat-markdown th,
 .chat-markdown td {
   border: 1px solid #e2e8f0;
-  padding: 0.375rem 0.625rem;
+  min-width: 6.5rem;
+  padding: 0.5rem 0.75rem;
+  vertical-align: top;
   text-align: left;
 }
 
@@ -87,7 +113,7 @@ body {
 
 .dark .chat-markdown th {
   background: #1e293b;
-  color: #94a3b8;
+  color: #e2e8f0;
 }
 
 .chat-markdown tr:nth-child(even) td {
@@ -114,7 +140,7 @@ body {
 }
 
 .chat-markdown p {
-  margin: 0.375rem 0;
+  margin: 0.625rem 0;
 }
 
 .chat-markdown p:first-child {
@@ -127,12 +153,24 @@ body {
 
 .chat-markdown ul,
 .chat-markdown ol {
-  margin: 0.375rem 0;
-  padding-left: 1.25rem;
+  margin: 0.5rem 0;
+  padding-inline-start: 1.5rem;
+}
+
+.chat-markdown ul { list-style: disc outside; }
+.chat-markdown ul ul { list-style: circle outside; }
+.chat-markdown ol { list-style: decimal outside; }
+
+.chat-markdown .task-list-item {
+  list-style: none;
+}
+
+.chat-markdown .task-list-item > input {
+  margin-inline: -1.25rem 0.4rem;
 }
 
 .chat-markdown li {
-  margin: 0.125rem 0;
+  margin: 0.375rem 0;
 }
 
 .chat-markdown code {
@@ -169,13 +207,14 @@ body {
 .chat-markdown blockquote {
   border-left: 3px solid #cbd5e1;
   padding-left: 0.75rem;
-  color: #64748b;
-  margin: 0.5rem 0;
+  color: #475569;
+  margin: 0.875rem 0;
+  font-size: 0.925em;
 }
 
 .dark .chat-markdown blockquote {
   border-left-color: #475569;
-  color: #94a3b8;
+  color: #cbd5e1;
 }
 
 .chat-markdown h1,
@@ -183,8 +222,9 @@ body {
 .chat-markdown h3,
 .chat-markdown h4 {
   font-weight: 600;
-  margin: 0.625rem 0 0.25rem;
-  color: #334155;
+  margin: 1.25rem 0 0.5rem;
+  line-height: 1.5;
+  color: #1e3a5f;
 }
 
 .dark .chat-markdown h1,
@@ -194,9 +234,10 @@ body {
   color: #e2e8f0;
 }
 
-.chat-markdown h1 { font-size: 1.125rem; }
-.chat-markdown h2 { font-size: 1rem; }
-.chat-markdown h3 { font-size: 0.9375rem; }
+.chat-markdown h1 { font-size: 1.25rem; }
+.chat-markdown h2 { font-size: 1.125rem; }
+.chat-markdown h3 { font-size: 1.0625rem; }
+.chat-markdown > :is(h1, h2, h3, h4):first-child { margin-top: 0; }
 
 /* 事实复核：问题片段划线（不改写正文）；可点击打开预览 */
 .fact-check-mark {
@@ -254,6 +295,214 @@ body {
 
 .dark .chat-markdown hr {
   border-top-color: #334155;
+}
+
+/* Keep user Markdown legible against the blue bubble in both themes. */
+.message-user .chat-markdown :is(h1, h2, h3, h4, h5, h6, a, blockquote, th, td, code) {
+  color: white;
+  border-color: rgb(255 255 255 / 45%);
+  text-decoration-color: currentColor;
+}
+
+.message-user .chat-markdown :is(th, :not(pre) > code),
+.message-user .chat-markdown tr:nth-child(even) td {
+  background: rgb(15 23 42 / 24%);
+}
+
+.message-user .chat-markdown .message-table-scroll {
+  border-color: rgb(255 255 255 / 45%);
+}
+
+.chat-markdown .src-badge {
+  min-height: 1.625rem;
+  max-width: calc(100% - 0.25rem);
+  white-space: normal;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.message-action {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding-inline: 0.625rem;
+  border-radius: 0.625rem;
+  font-size: 0.8125rem;
+  color: #475569;
+  cursor: pointer;
+}
+
+.message-action svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.message-action:hover,
+.answer-guide button:hover {
+  background: #e2e8f0;
+  color: #1d4ed8;
+}
+
+.dark .message-action { color: #cbd5e1; }
+.dark .message-action:hover,
+.dark .answer-guide button:hover {
+  background: #334155;
+  color: #bfdbfe;
+}
+
+:is(.message-user, .message-answer, .source-preview-panel) :focus-visible,
+.message-action:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.dark :is(.message-answer, .source-preview-panel) :focus-visible,
+.dark .message-action:focus-visible {
+  outline-color: #93c5fd;
+}
+
+.message-user :focus-visible { outline-color: white; }
+.source-preview-panel .source-preview-body:focus-visible { outline-offset: -2px; }
+
+.chat-markdown .answer-subhead {
+  margin-top: 1.25rem;
+  font-size: 1.0625rem;
+  color: #1e3a5f;
+}
+
+.dark .chat-markdown .answer-subhead { color: #dbeafe; }
+
+.chat-markdown .answer-conclusion {
+  margin-block: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-inline-start: 3px solid #3b82f6;
+  border-radius: 0 0.5rem 0.5rem 0;
+  background: #eff6ff;
+  color: #172f56;
+}
+
+.chat-markdown ul > li.answer-conclusion {
+  list-style: none;
+  margin-inline-start: -1.5rem;
+}
+
+.dark .chat-markdown .answer-conclusion {
+  background: #172e4e;
+  border-color: #60a5fa;
+  color: #e0edff;
+}
+
+.answer-guide {
+  display: flex;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #f1f5f9;
+  margin: 0.75rem 0;
+  padding-inline: 0.375rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+}
+
+.answer-guide select,
+.answer-guide button {
+  min-height: 2.75rem;
+  border-radius: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.answer-guide select {
+  min-width: 0;
+  flex: 1;
+  padding-inline: 0.25rem;
+  color: #1d4ed8;
+  text-overflow: ellipsis;
+}
+
+.answer-guide option { background: white; color: #1e293b; }
+.answer-guide button { padding-inline: 0.5rem; color: #475569; }
+.dark .answer-guide { background: #1e293b; border-color: #334155; }
+.dark .answer-guide select { color: #93c5fd; color-scheme: dark; }
+.dark .answer-guide option { background: #1e293b; color: #f1f5f9; }
+.dark .answer-guide button { color: #cbd5e1; }
+
+.answer-section {
+  scroll-margin-top: 3.5rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.dark .answer-section { border-color: #334155; }
+
+.answer-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.875rem;
+  min-height: 2.875rem;
+  padding-block: 0.5rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.answer-section-title::-webkit-details-marker { display: none; }
+
+.chat-markdown .answer-section-title > :is(h1, h2, h3, h4) {
+  margin: 0;
+  font-size: 1.0625rem;
+}
+
+.answer-section-title::after {
+  content: '';
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-inline-end: 0.5rem;
+  flex-shrink: 0;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.answer-section[open] > .answer-section-title::after { transform: rotate(45deg); }
+.answer-section-content { padding-bottom: 0.625rem; }
+.answer-section :is(summary, a, button, [tabindex]) { scroll-margin-top: 3.5rem; }
+
+.source-preview-panel {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(42rem, 100% - 2rem);
+  max-height: min(88%, 100% - 2rem);
+  border-radius: 1rem;
+}
+
+.source-preview-header { padding: 0.625rem 1rem; }
+.source-preview-body { padding: 1rem; }
+
+@media (max-width: 639px), (max-height: 480px) {
+  .source-preview-panel {
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+    border-radius: 0;
+  }
+
+  .source-preview-header,
+  .source-preview-body {
+    padding-left: max(0.875rem, env(safe-area-inset-left));
+    padding-right: max(0.875rem, env(safe-area-inset-right));
+  }
+
+  .source-preview-header { padding-top: max(0.5rem, env(safe-area-inset-top)); }
+  .source-preview-body { padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
+  .answer-guide button { padding-inline: 0.375rem; }
+  .answer-guide select { font-size: 1rem; }
 }
 
 @keyframes fadeIn {

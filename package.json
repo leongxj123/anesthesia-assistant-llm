@@ -3,16 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/prepare-pdfjs.mjs",
     "dev": "next dev",
+    "prebuild": "node scripts/prepare-pdfjs.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx --test lib/history.test.ts lib/agent-tools.test.ts lib/build-api-messages.test.ts lib/sensitive-filter.test.ts lib/markdown-normalize.test.ts lib/export-conversation.test.ts lib/query-intent.test.ts lib/citation-utils.test.ts lib/citation-grounding.test.ts lib/relevance-filter.test.ts lib/citation-quality.test.ts lib/ocr-sanitize.test.ts lib/source-weights.test.ts lib/reply-fact-check.test.ts lib/source-markers.test.ts lib/skill-locate.test.ts lib/metaso-search.test.ts lib/draft-stability.test.ts lib/audio-wav.test.ts",
+    "test": "tsx --test \"lib/*.test.ts\"",
+    "check:literature": "tsx scripts/check-live-literature.mts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@napi-rs/canvas": "0.1.100",
     "marked": "^18.2.0",
     "next": "16.2.3",
+    "pdfjs-dist": "5.6.205",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "react-markdown": "^10.1.0",

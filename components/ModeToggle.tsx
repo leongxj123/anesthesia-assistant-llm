@@ -7,6 +7,7 @@ interface ModeToggleProps {
   onChange: (mode: ChatMode) => void;
   /** 窄屏用短文案，避免顶栏换行 */
   compact?: boolean;
+  disabled?: boolean;
 }
 
 const modes: { key: ChatMode; label: string; shortLabel: string }[] = [
@@ -14,7 +15,7 @@ const modes: { key: ChatMode; label: string; shortLabel: string }[] = [
   { key: 'freeChat', label: '问答模式', shortLabel: '问答' },
 ];
 
-export default function ModeToggle({ mode, onChange, compact }: ModeToggleProps) {
+export default function ModeToggle({ mode, onChange, compact, disabled }: ModeToggleProps) {
   return (
     <div className="inline-flex rounded-full border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-600 dark:bg-slate-800">
       {modes.map(({ key, label, shortLabel }) => (
@@ -22,8 +23,10 @@ export default function ModeToggle({ mode, onChange, compact }: ModeToggleProps)
           key={key}
           type="button"
           onClick={() => onChange(key)}
-          className={`rounded-full font-medium transition-all ${
-            compact ? 'px-2.5 py-1 text-[11px]' : 'px-4 py-1.5 text-xs'
+          disabled={disabled}
+          aria-label={label}
+          className={`min-h-11 rounded-full font-medium transition-colors ${
+            compact ? 'px-3 text-sm' : 'px-3 text-sm sm:px-5'
           } ${
             mode === key
               ? 'bg-white text-blue-700 shadow-sm dark:bg-slate-700 dark:text-blue-400'
@@ -32,7 +35,7 @@ export default function ModeToggle({ mode, onChange, compact }: ModeToggleProps)
           aria-pressed={mode === key}
           title={label}
         >
-          {compact ? shortLabel : label}
+          {compact ? shortLabel : <><span className="sm:hidden">{shortLabel}</span><span className="hidden sm:inline">{label}</span></>}
         </button>
       ))}
     </div>

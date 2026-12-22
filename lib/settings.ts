@@ -1,6 +1,7 @@
 import { AppSettings, APIProvider } from './types';
-import { DEFAULT_PROVIDERS } from './constants';
+import { DEFAULT_DEEPSEEK_URL, DEFAULT_PROVIDERS } from './constants';
 import { DEFAULT_METASO_SCOPES, normalizeMetasoScopes } from './metaso-search';
+import { LITERATURE_CONFIG_KEY } from './literature-config';
 
 const SETTINGS_KEY = 'anesthesia-assistant-settings';
 const SETTINGS_CHANGE_EVENT = 'anesthesia-settings-change';
@@ -84,9 +85,8 @@ export function loadSettings(): AppSettings {
     cachedRaw = raw;
     cachedSettings = normalizeSettings(JSON.parse(raw));
     return cachedSettings;
-  } catch (err) {
-    console.warn('[Settings] 设置数据解析失败，已恢复默认:', err);
-    localStorage.removeItem(SETTINGS_KEY);
+  } catch {
+    // 隐私模式可能禁止读写，解析错误时也保留原值供恢复。
     cachedRaw = null;
     cachedSettings = DEFAULT_SETTINGS;
     return cachedSettings;
@@ -106,14 +106,29 @@ export function saveSettings(settings: AppSettings): void {
 /** 供 useSyncExternalStore 订阅本页与跨标签 settings 变更 */
 export function subscribeSettings(onStoreChange: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  window.addEventListener('storage', onStoreChange);
+  // 其他标签页保存会话时不应重建检索配置，否则会中止本页正在进行的补查。
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === SETTINGS_KEY || event.key === LITERATURE_CONFIG_KEY) {
+      onStoreChange();
+    }
+  };
+  window.addEventListener('storage', onStorage);
   window.addEventListener(SETTINGS_CHANGE_EVENT, onStoreChange);
   return () => {
-    window.removeEventListener('storage', onStoreChange);
+    window.removeEventListener('storage', onStorage);
     window.removeEventListener(SETTINGS_CHANGE_EVENT, onStoreChange);
   };
 }
 
 export function getActiveProvider(settings: AppSettings): APIProvider | undefined {
   return settings.providers.find((p) => p.id === settings.activeProviderId);
+}
+
+/** DeepSeek 搜索和语音使用官方固定地址，不携带其他提供商的密钥。 */
+export function getDeepSeekToolKey(provider?: APIProvider) {
+  if (!provider?.apiUrl?.trim()) return provider?.apiKey;
+  try {
+    if (new URL(provider.apiUrl).origin === new URL(DEFAULT_DEEPSEEK_URL).origin) return provider.apiKey;
+  } catch { /* 地址未填写完整时不传凭据。 */ }
+  return undefined;
 }

@@ -4,6 +4,7 @@ import type { Citation } from './types';
 import {
   extractClaimAnchors,
   groundCitationMarkers,
+  locateCitationPassage,
   isClaimGroundedInCitation,
 } from './citation-grounding';
 
@@ -54,7 +55,7 @@ describe('isClaimGroundedInCitation', () => {
     assert.equal(isClaimGroundedInCitation(claim, cite), true);
   });
 
-  it('grounds Chinese pheochromocytoma claim against English title/snippet', () => {
+  it('requires a stated time window even when title and topic match across languages', () => {
     const cite: Citation = {
       title:
         'Pheochromocytoma Across the Perioperative Course: Current Concepts and Clinical Management',
@@ -64,7 +65,37 @@ describe('isClaimGroundedInCitation', () => {
       source: 'deepseek',
     };
     const claim = '嗜铬细胞瘤切除后低血压通常在24–48h内缓解，需术后密切监护';
-    assert.equal(isClaimGroundedInCitation(claim, cite), true);
+    assert.equal(isClaimGroundedInCitation(claim, cite), false);
+    assert.equal(isClaimGroundedInCitation(claim, { ...cite, abstract: 'Time window of 24 to 48 hours.' }), false);
+    assert.equal(isClaimGroundedInCitation(claim, { ...cite, abstract: 'Pheochromocytoma: hypotension lasted 24 to 48 hours.' }), true);
+  });
+
+  it('does not infer a numeric claim from a title, partial number, mismatched unit or different range', () => {
+    const cite = { title: 'Sample study of mortality', link: 'https://example.org/1' };
+    const claim = '死亡率为2%';
+    for (const snippet of ['', 'Mortality measured 12%', 'Mortality measured 2 hours']) {
+      assert.equal(isClaimGroundedInCitation(claim, { ...cite, snippet }), false);
+    }
+    assert.equal(isClaimGroundedInCitation(claim, { ...cite, abstract: 'Mortality measured 2%.' }), true);
+    assert.equal(isClaimGroundedInCitation('死亡率为2–4%', { ...cite, abstract: 'Mortality measured 2–14%.' }), false);
+  });
+
+  it('locates verbatim sentences, keeps denominators and does not splice numbers across outcomes', () => {
+    const c = { title: 'Mortality and recovery', link: 'https://example.org',
+      abstract: 'Recovery was assessed. Mortality was 2%. Readmission was 5%.' };
+    assert.equal(locateCitationPassage('死亡率为2%', c), 'Mortality was 2%.');
+    assert.equal(locateCitationPassage('死亡率从2%降至5%', c), null);
+    assert.equal(locateCitationPassage('死亡率为5%', c), null);
+    const dose = { ...c, abstract: 'Aspirin was given at 2 mg/kg.' };
+    assert.equal(isClaimGroundedInCitation('Aspirin 2 mg', dose), false);
+    assert.equal(isClaimGroundedInCitation('Aspirin 2 mg/kg', dose), true);
+    assert.equal(isClaimGroundedInCitation('1.2 mg/kg aspirin', dose), false);
+  });
+
+  it('checks post-sentence markers against the preceding claim', () => {
+    const cite = { title: 'Sample study of mortality', link: 'https://example.org/1', abstract: 'Mortality measured 2%.' };
+    const original = '死亡率为2%。[参考文献 1]下一条内容。';
+    assert.equal(groundCitationMarkers(original, [cite]), original);
   });
 });
 

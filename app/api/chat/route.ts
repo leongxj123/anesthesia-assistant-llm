@@ -1,10 +1,11 @@
-export const runtime = 'edge';
+import { modelEndpoint } from '@/lib/model-endpoint';
+// Node 运行时可在浏览器中途取消 SSE 时正常结束连接，避免本地 Edge 适配器抛出 ECONNRESET。
+export const runtime = 'nodejs';
 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const apiUrl = body.apiUrl || process.env.DEEPSEEK_API_URL || 'https://api.deepseek.com/v1/chat/completions';
-    const apiKey = body.apiKey || process.env.DEEPSEEK_API_KEY || '';
+    const { apiUrl, apiKey } = modelEndpoint(body);
     const model = body.model || 'deepseek-chat';
     const temperature = typeof body.temperature === 'number' ? body.temperature : 0.3;
 
@@ -17,6 +18,7 @@ export async function POST(req: Request) {
 
     const upstream = await fetch(apiUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
@@ -31,12 +33,10 @@ export async function POST(req: Request) {
     });
 
     if (!upstream.ok) {
-      const errText = await upstream.text();
-      return new Response(JSON.stringify({ error: `API请求失败: ${upstream.status} - ${errText}` }), {
-        status: upstream.status,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      void upstream.body?.cancel().catch(() => {});
+      return Response.json({ error: '生成请求失败' }, { status: upstream.status });
     }
+    if (!upstream.body) return Response.json({ error: '未收到生成内容' }, { status: 502 });
 
     return new Response(upstream.body, {
       headers: {
@@ -52,10 +52,6 @@ export async function POST(req: Request) {
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return new Response(JSON.stringify({ error: message }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return Response.json({ error: '生成服务暂时不可用' }, { status: 502 });
   }
 }

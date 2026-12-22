@@ -1,12 +1,5 @@
-import {
-  METASO_SEARCH_URL,
-  METASO_SCOPE_INFO,
-  buildMetasoSearchBody,
-  formatMetasoScholarsContent,
-  mapMetasoResponseToCitations,
-  normalizeMetasoScopes,
-  type MetasoSearchResponse,
-} from '@/lib/metaso-search';
+import { formatMetasoScholarsContent, METASO_SCOPE_INFO, normalizeMetasoScopes } from '@/lib/metaso-search';
+import { METASO_BUDGET_MS, searchMetasoScope, type MetasoScopeResult } from '@/lib/metaso-upstream';
 import type { Citation, MetasoScope } from '@/lib/types';
 
 export const runtime = 'edge';
@@ -114,129 +107,17 @@ function buildMultiQueries(userInput: string): string[] {
   return [...new Set(queries)].slice(0, 3);
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
-      return;
-    }
-    const t = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(t);
-        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
-      },
-      { once: true }
-    );
-  });
-}
-
-/** 秘塔偶发 502/503：短重试一次，避免整轮检索空跑 */
-async function fetchMetasoSearchOnce(
-  query: string,
-  scope: MetasoScope,
-  apiKey: string,
-  signal?: AbortSignal
-): Promise<
-  | { ok: true; scope: MetasoScope; citations: Citation[]; content: string }
-  | { ok: false; scope: MetasoScope; status: number; error: string; retryable: boolean }
-> {
-  const upstream = await fetch(METASO_SEARCH_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-      Accept: 'application/json',
-    },
-    body: JSON.stringify(buildMetasoSearchBody(query, scope, 10)),
-    signal,
-  });
-
-  const rawText = await upstream.text();
-  if (!upstream.ok) {
-    const retryable = upstream.status === 502 || upstream.status === 503 || upstream.status === 429;
-    return {
-      ok: false,
-      scope,
-      status: upstream.status,
-      retryable,
-      error: `${METASO_SCOPE_INFO[scope].label}失败: ${upstream.status} - ${rawText.slice(0, 280)}`,
-    };
-  }
-
-  let data: MetasoSearchResponse;
-  try {
-    data = JSON.parse(rawText) as MetasoSearchResponse;
-  } catch {
-    return {
-      ok: false,
-      scope,
-      status: 502,
-      retryable: true,
-      error: `${METASO_SCOPE_INFO[scope].label}返回无法解析`,
-    };
-  }
-
-  if (data.error || data.message) {
-    const msg = String(data.error || data.message);
-    const retryable = /internal error|timeout|busy|限流|过载/i.test(msg);
-    return {
-      ok: false,
-      scope,
-      status: 502,
-      retryable,
-      error: `${METASO_SCOPE_INFO[scope].label}: ${msg}`,
-    };
-  }
-
-  const citations = mapMetasoResponseToCitations(data, scope);
-  return {
-    ok: true,
-    scope,
-    citations,
-    content: formatMetasoScholarsContent(citations),
-  };
-}
-
-async function fetchMetasoSearch(
-  query: string,
-  scope: MetasoScope,
-  apiKey: string,
-  signal?: AbortSignal
-): Promise<
-  | { ok: true; scope: MetasoScope; citations: Citation[]; content: string }
-  | { ok: false; scope: MetasoScope; status: number; error: string }
-> {
-  let last = await fetchMetasoSearchOnce(query, scope, apiKey, signal);
-  if (last.ok) return last;
-  if (last.retryable) {
-    await sleep(450 + Math.floor(Math.random() * 350), signal);
-    last = await fetchMetasoSearchOnce(query, scope, apiKey, signal);
-    if (last.ok) return last;
-  }
-  return { ok: false, scope: last.scope, status: last.status, error: last.error };
-}
-
-/** 限制对秘塔的并发，降低一波打爆触发 502 的概率 */
-async function mapPool<T, R>(
-  items: T[],
-  concurrency: number,
-  worker: (item: T) => Promise<R>
-): Promise<PromiseSettledResult<R>[]> {
-  const results: PromiseSettledResult<R>[] = new Array(items.length);
+/** 不同范围可并行，按请求顺序汇总，避免偶发错误丢掉已取得的文献。 */
+async function mapPool<T, R>(items: T[], concurrency: number, worker: (item: T) => Promise<R>) {
+  const results: R[] = new Array(items.length);
   let next = 0;
-  const runners = Array.from({ length: Math.min(concurrency, items.length) || 0 }, async () => {
+  async function run() {
     while (next < items.length) {
       const i = next++;
-      try {
-        results[i] = { status: 'fulfilled', value: await worker(items[i]) };
-      } catch (reason) {
-        results[i] = { status: 'rejected', reason };
-      }
+      results[i] = await worker(items[i]);
     }
-  });
-  await Promise.all(runners);
+  }
+  await Promise.all(Array.from({ length: Math.min(items.length, concurrency) }, run));
   return results;
 }
 
@@ -254,76 +135,90 @@ function mergeCitations(pools: Citation[][]): Citation[] {
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const query = typeof body.query === 'string' ? body.query : '';
-    const multiQuery = body.multiQuery === true;
-    const apiKey = body.apiKey || process.env.METASO_API_KEY || '';
-    const scopes = normalizeMetasoScopes(body.scopes);
+    if (req.signal.aborted) return Response.json({ error: 'aborted' }, { status: 499 });
+    const body = await req.json().catch(() => null);
+    const query = typeof body?.query === 'string' ? body.query.trim() : '';
+    const key = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+    const apiKey = (key || process.env.METASO_API_KEY?.trim() || '').replace(/^Bearer\s+/i, '');
+    const scopes = normalizeMetasoScopes(body?.scopes);
 
     if (!apiKey) {
-      return Response.json({ error: '未配置秘塔API Key' }, { status: 400 });
+      return Response.json({ source: 'metaso', error: '未配置秘塔 API Key' }, { status: 400 });
     }
-    if (!query.trim()) {
-      return Response.json({ error: 'query 不能为空' }, { status: 400 });
+    if (/[^\x21-\x7e]/.test(apiKey)) {
+      return Response.json({ source: 'metaso', error: '秘塔 API Key 格式有误' }, { status: 400 });
+    }
+    if (!query) {
+      return Response.json({ source: 'metaso', error: '检索词不能为空' }, { status: 400 });
     }
 
-    // multiQuery 只扩学术向查询词；每个 query × 每个 scope 并发（限制总量）
-    const queries = multiQuery ? buildMultiQueries(query) : [query.slice(0, 500)];
-    const jobs: Array<{ q: string; scope: MetasoScope }> = [];
-    for (const q of queries) {
-      for (const scope of scopes) {
-        jobs.push({ q, scope });
-      }
+    const queries = body.multiQuery === true ? buildMultiQueries(query) : [query.slice(0, 500)];
+    const jobs = queries.flatMap((q) => scopes.map((scope) => ({ q, scope }))).slice(0, 6);
+    const deadline = Date.now() + METASO_BUDGET_MS;
+    const results: MetasoScopeResult[] = [];
+    const cooling = new Map<MetasoScope, { until: number; failure: Extract<MetasoScopeResult, { ok: false }> }>();
+    // 先完成同一关键词的各范围，随后才发下一个关键词，确保能观察前一轮的限流。
+    for (let start = 0; start < jobs.length; start += scopes.length) {
+      const batch = jobs.slice(start, start + scopes.length);
+      results.push(...await mapPool(batch, 2, async ({ q, scope }) => {
+        const pause = cooling.get(scope);
+        if (pause && pause.until > Date.now()) return pause.failure;
+        const result = await searchMetasoScope(q, scope, apiKey, req.signal, deadline);
+        if (!result.ok && result.retryAfterMs && [429, 503].includes(result.status)) {
+          cooling.set(scope, { until: Date.now() + result.retryAfterMs, failure: result });
+        }
+        return result;
+      }));
     }
-    // 防止爆炸：最多 3 queries × 4 scopes = 12；再裁到 6，且并发≤2（秘塔易 502）
-    const capped = jobs.slice(0, 6);
-
-    const results = await mapPool(capped, 2, (job) =>
-      fetchMetasoSearch(job.q, job.scope, apiKey, req.signal)
-    );
+    if (req.signal.aborted) return Response.json({ error: 'aborted' }, { status: 499 });
 
     const okPools: Citation[][] = [];
-    const contents: string[] = [];
-    const errors: string[] = [];
     const scopeHits: Partial<Record<MetasoScope, number>> = {};
+    results.forEach((result, i) => {
+      if (!result.ok) return;
+      const { scope } = jobs[i];
+      okPools.push(result.citations);
+      scopeHits[scope] = (scopeHits[scope] || 0) + result.citations.length;
+    });
 
-    for (const result of results) {
-      if (result.status !== 'fulfilled') {
-        errors.push(result.reason instanceof Error ? result.reason.message : '网络错误');
-        continue;
-      }
-      if (!result.value.ok) {
-        errors.push(result.value.error);
-        continue;
-      }
-      okPools.push(result.value.citations);
-      scopeHits[result.value.scope] =
-        (scopeHits[result.value.scope] || 0) + result.value.citations.length;
-      if (result.value.content) contents.push(result.value.content);
-    }
-
+    const failures = results.flatMap((result, i) =>
+      result.ok ? [] : [{ ...result, scope: jobs[i].scope }]
+    );
+    const errors = failures.map((f) => `${METASO_SCOPE_INFO[f.scope].label}失败，${f.error}`);
+    // 等待时长按范围返回，避免学术被限流时停掉仍然可用的文库。
+    const cooldowns = [...cooling].flatMap(([scope, { until, failure }]) => {
+      const seconds = Math.ceil((until - Date.now()) / 1000);
+      return seconds > 0 ? [{ scope, seconds, status: failure.status }] : [];
+    });
     if (okPools.length === 0) {
+      // 混合错误优先反馈用户可处理的鉴权、额度或频率问题。
+      const primary = failures.find((f) => [401, 402, 403].includes(f.status))
+        || failures.find((f) => f.status === 429) || failures[0];
+      const headers = new Headers();
+      const retryAfter = Math.max(0, ...cooldowns.map((item) => item.seconds));
+      if (retryAfter) headers.set('Retry-After', String(retryAfter));
       return Response.json(
-        { error: errors[0] || '秘塔检索失败', details: errors, scopes },
-        { status: 502 }
+        { source: 'metaso', error: primary.error, details: [...new Set(errors)], scopes, cooldowns },
+        { status: primary.status, headers }
       );
     }
 
     const citations = mergeCitations(okPools);
     return Response.json({
-      content: contents.join('\n\n---\n\n'),
+      content: formatMetasoScholarsContent(citations),
       citations,
       scopes,
       scopeHits,
       queryCount: queries.length,
-      jobCount: capped.length,
+      jobCount: jobs.length,
       okCount: okPools.length,
+      warnings: [...new Set(errors)],
+      cooldowns,
     });
   } catch (err: unknown) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (req.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
       return Response.json({ error: 'aborted' }, { status: 499 });
     }
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return Response.json({ error: message }, { status: 500 });
+    return Response.json({ source: 'metaso', error: '处理秘塔检索结果时出错' }, { status: 500 });
   }
 }

@@ -1,6 +1,8 @@
+import { modelEndpoint } from '@/lib/model-endpoint';
 export const runtime = 'edge';
 
 import { sanitizeOcrText } from '@/lib/ocr-sanitize';
+import { fetchSearchJson, searchErrorResponse } from '@/lib/search-request';
 
 const EXTRACT_PROMPT = `任务：OCR。把图片里能看见的文字原样抄下来。
 
@@ -19,8 +21,7 @@ export async function POST(req: Request) {
     const body = await req.json();
     const imageDataUrl = body.imageDataUrl as string | undefined;
     const fileName = (body.fileName as string) || 'image';
-    const apiUrl = body.apiUrl || process.env.DEEPSEEK_API_URL || 'https://api.deepseek.com/v1/chat/completions';
-    const apiKey = body.apiKey || process.env.DEEPSEEK_API_KEY || '';
+    const { apiUrl, apiKey } = modelEndpoint(body);
     // 官方 Vision 模型为 deepseek-flash
     const model = body.model || process.env.VISION_MODEL || 'deepseek-flash';
 
@@ -31,8 +32,11 @@ export async function POST(req: Request) {
       return Response.json({ error: '未配置 API Key，无法进行图片识读' }, { status: 400 });
     }
 
-    const upstream = await fetch(apiUrl, {
+    const data = await fetchSearchJson<{
+      choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }>;
+    }>(apiUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
@@ -56,25 +60,15 @@ export async function POST(req: Request) {
         ],
       }),
       signal: req.signal,
-    });
-
-    if (!upstream.ok) {
-      const errText = await upstream.text();
-      if (upstream.status === 400 || upstream.status === 422) {
-        return Response.json(
-          {
-            error: `Vision 识读失败。请确认使用 deepseek-flash 模型。详情: ${errText.slice(0, 200)}`,
-          },
-          { status: 422 }
-        );
-      }
-      return Response.json({ error: `识读请求失败: ${upstream.status}` }, { status: upstream.status });
+    }, 55_000);
+    const choice = data?.choices?.[0];
+    const reason = choice?.finish_reason;
+    if (reason && !['stop', 'length'].includes(reason)) {
+      return Response.json({ error: '图片识读未正常完成，请重试或手工补充。' }, { status: 502 });
     }
-
-    const data = await upstream.json();
-    const message = data?.choices?.[0]?.message;
+    const message = choice?.message;
     // 严禁回退到 reasoning_content：思维链会污染 OCR，进而污染标题与会诊
-    const raw = String(message?.content || '').trim();
+    const raw = typeof message?.content === 'string' ? message.content.trim() : '';
     const text = sanitizeOcrText(raw);
 
     if (!text) {
@@ -84,12 +78,8 @@ export async function POST(req: Request) {
       );
     }
 
-    return Response.json({ text, fileName, model });
+    return Response.json({ text, fileName, model, truncated: reason === 'length' });
   } catch (err: unknown) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      return Response.json({ error: 'aborted' }, { status: 499 });
-    }
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return Response.json({ error: message }, { status: 500 });
+    return searchErrorResponse(err, '图片识读');
   }
 }

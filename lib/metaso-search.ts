@@ -10,7 +10,7 @@ export const DEFAULT_METASO_SCOPES: MetasoScope[] = ['scholar', 'document'];
 
 export const METASO_SCOPE_INFO: Record<
   MetasoScope,
-  { label: string; shortLabel: string; desc: string; responseKey: string }
+  { label: string; shortLabel: string; desc: string; responseKey: `${MetasoScope}s` }
 > = {
   scholar: {
     label: '学术检索',
@@ -88,18 +88,23 @@ function authorsOf(hit: MetasoHit): string[] | undefined {
   return authors.length > 0 ? authors : undefined;
 }
 
+function cleanText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function mapHitsToCitations(hits: MetasoHit[] | undefined | null, scope: MetasoScope): Citation[] {
   if (!Array.isArray(hits) || hits.length === 0) return [];
   const out: Citation[] = [];
   for (const hit of hits) {
-    const title = (hit.title || '').trim();
+    if (!hit || typeof hit !== 'object') continue;
+    const title = cleanText(hit.title);
     const link =
       scope === 'image'
-        ? (hit.imageUrl || hit.link || '').trim()
-        : (hit.link || hit.imageUrl || '').trim();
+        ? cleanText(hit.imageUrl) || cleanText(hit.link)
+        : cleanText(hit.link) || cleanText(hit.imageUrl);
     if (!title || !link) continue;
 
-    let snippet = (hit.snippet || '').trim();
+    let snippet = cleanText(hit.snippet);
     if (!snippet && scope === 'image') {
       const w = hit.imageWidth;
       const h = hit.imageHeight;
@@ -115,14 +120,14 @@ function mapHitsToCitations(hits: MetasoHit[] | undefined | null, scope: MetasoS
       source: 'metaso',
       metasoScope: scope,
       snippet: snippet || undefined,
-      date: (hit.date || '').trim() || undefined,
+      date: cleanText(hit.date) || undefined,
       journal: METASO_SCOPE_INFO[scope].shortLabel,
     };
     const thumb =
       scope === 'image'
         ? link
         : scope === 'video'
-          ? (hit.coverImage || '').trim()
+          ? cleanText(hit.coverImage)
           : '';
     if (thumb) citation.thumbnailUrl = thumb;
     const authors = authorsOf(hit);
@@ -137,18 +142,7 @@ export function mapMetasoResponseToCitations(
   data: MetasoSearchResponse,
   scope: MetasoScope
 ): Citation[] {
-  switch (scope) {
-    case 'scholar':
-      return mapHitsToCitations(data.scholars, 'scholar');
-    case 'document':
-      return mapHitsToCitations(data.documents, 'document');
-    case 'image':
-      return mapHitsToCitations(data.images, 'image');
-    case 'video':
-      return mapHitsToCitations(data.videos, 'video');
-    default:
-      return [];
-  }
+  return mapHitsToCitations(data[METASO_SCOPE_INFO[scope].responseKey], scope);
 }
 
 /** @deprecated 使用 mapMetasoResponseToCitations */

@@ -1,0 +1,40 @@
+.chat-workspace {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--app-top, 0px);
+  height: var(--app-height, 100dvh);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+.workspace-welcome {
+  background: radial-gradient(ellipse at 50% 12%, rgb(59 130 246 / 6%), transparent 69%);
+}
+@media (max-height: 600px) {
+  .workspace-welcome { padding-block: .625rem; }
+  .workspace-welcome .welcome-mark { margin-bottom: .5rem; width: 2.25rem; height: 2.25rem; }
+  .workspace-welcome .welcome-actions { margin-top: .875rem; }
+}
+.chat-workspace :is(button:not(:disabled), summary) { cursor: pointer; }
+.chat-workspace :where(button, a, summary):focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+}
+.composer {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(60%, 27rem);
+  padding-bottom: max(.5rem, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 8px;
+}
+[data-compact-height] .composer { max-height: 65%; padding-block: .25rem; }
+[data-compact-height] .composer:has(.entry-area textarea:focus) .composer-tools,
+[data-compact-height] .composer:has(.entry-area textarea:focus) .composer-hint { display: none; }
+[data-compact-height] .chat-workspace header { padding-block: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-workspace *, .chat-workspace *::before, .chat-workspace *::after {
+    animation-duration: .01ms !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

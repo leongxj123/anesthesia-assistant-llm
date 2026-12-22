@@ -1,24 +1,15 @@
+import { parseRefIndices, UNGROUNDED_SOURCE_LABEL } from './citation-utils';
 import type { Citation } from './types';
-import { extractQueryTerms } from './relevance-filter';
+import { containsSearchTerm, extractQueryTerms } from './relevance-filter';
 
-/** 从主张中抽取「可核对锚点」：具体数字/百分数/血压等 */
+/** 保留范围与单位，避免 2 mg 被 12 mg、2 小时被 2 天误命中。 */
 export function extractClaimAnchors(claim: string): string[] {
-  if (!claim) return [];
-  const raw =
-    claim.match(
-      /\d+(?:\.\d+)?(?:\s*(?:%|％)?\s*[~\-～—至到]\s*\d+(?:\.\d+)?)?\s*(?:%|％|mmHg|mg|μg|ug|ml|mL|天|周|h|小时|次\/日|次)?/gi
-    ) || [];
-  return [
-    ...new Set(
-      raw.map((n) =>
-        n
-          .replace(/\s+/g, '')
-          .replace(/[～—至到]/g, '~')
-          .replace(/％/g, '%')
-          .toLowerCase()
-      )
-    ),
-  ].filter((a) => a.length >= 1);
+  const raw = claim?.match(
+    /(?<![a-z0-9.])\d+(?:\.\d+)?(?:\s*(?:%|％)?\s*(?:[~\-～—–至到]|to)\s*\d+(?:\.\d+)?)?\s*(?:%|％|mmHg|(?:mg|[μµu]g|mcg|ml|g\b)(?:\s*\/\s*(?:kg|min|h|天|日|分钟|小时)){0,2}|kg|h(?:ours?|rs?)?\b|mins?\b|minutes?\b|days?\b|weeks?\b|天|周|小时|分钟|次\/日|次)?/gi
+  ) || [];
+  return [...new Set(raw.map((n) =>
+    n.toLowerCase().replace(/\s+/g, '').replace(/[～—–至到]|to|-/g, '~').replace(/％/g, '%')
+  ))];
 }
 
 const STOP = new Set(
@@ -112,78 +103,53 @@ export function extractClaimTerms(claim: string): string[] {
   return [...new Set(terms)].sort((a, b) => b.length - a.length).slice(0, 40);
 }
 
-function normalizeBlob(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/\s+/g, '')
-    .replace(/[～—至到]/g, '~')
-    .replace(/％/g, '%');
+function measureKey(value: string): string {
+  return value
+    .replace(/%~(?=[\d.]+%$)/g, '~')
+    .replace(/(?:hours?|hrs?|小时)$/, 'h')
+    .replace(/(?:minutes?|mins?|分钟)$/, 'min')
+    .replace(/days?$/, '天')
+    .replace(/weeks?$/, '周')
+    .replace(/(?:µg|μg|mcg)(?=\/|$)/, 'ug');
 }
 
-function citationBlob(c: Citation): string {
-  return normalizeBlob(`${c.title || ''} ${c.snippet || ''} ${c.journal || ''}`);
+function claimMeasures(claim: string): string[] {
+  // 年龄、病例中的 %pred 以及列表序号不要求在论文中复现。
+  const text = claim.replace(/^\s*\d+(?:[、)]|\.(?!\d))\s*|\d+(?:\.\d+)?\s*(?:岁|[%％]\s*pred\b)/gi, ' ');
+  return extractClaimAnchors(text).filter((a) => /[^\d.]/.test(a)).map(measureKey);
 }
 
-function anchorInBlob(anchor: string, blob: string): boolean {
-  const a = normalizeBlob(anchor);
-  if (!a) return false;
-  if (blob.includes(a)) return true;
-  // 24%~50% ↔ 24-50% / 24%to50%
-  const asHyphen = a.replace(/~/g, '-');
-  if (blob.includes(asHyphen)) return true;
-  const parts = a.split(/[~-]/).map((p) => p.trim()).filter((p) => p.length >= 1);
-  if (parts.length >= 2 && parts.every((p) => blob.includes(p))) return true;
-  return false;
+/** 在原始摘要或摘录中定位最相关的句子。词面匹配只供查证，不能证明结论正确。 */
+export function locateCitationPassage(claim: string, citation: Citation): string | null {
+  const excerpt = citation.abstract?.trim() || (!citation.excerptOmitted && citation.snippet?.trim()) || '';
+  if (!excerpt || excerpt === citation.title.trim() || !claim.trim()) return null;
+  const measures = claimMeasures(claim);
+  const terms = [...new Set([...extractClaimTerms(claim), ...extractQueryTerms(claim)])]
+    .filter((term) => term.length >= 2).map((term) => term.toLowerCase());
+  const sentences = excerpt.split(/(?<=[。！？])|(?<=[.!?])\s+|\n+/).filter(Boolean);
+  let best: string | null = null;
+  let bestScore = 0;
+  for (const sentence of sentences) {
+    if (measures.length) {
+      const available = new Set(extractClaimAnchors(sentence).map(measureKey));
+      if (measures.some((value) => !available.has(value))) continue;
+    }
+    const text = sentence.toLowerCase();
+    const hits = terms.filter((term) => containsSearchTerm(text, term));
+    const matches = hits.length >= 2 || hits.some((term) => term.length >= 4) ||
+      (measures.length > 0 && hits.length > 0);
+    if (!matches) continue;
+    const score = 1 + hits.reduce((sum, term) => sum + term.length, 0);
+    if (score > bestScore) {
+      best = sentence.trim();
+      bestScore = score;
+    }
+  }
+  return best;
 }
 
-/**
- * 主张是否能被该条文献的「标题+摘要」支撑（用户应能在预览摘录里对上）。
- * - 有具体数字/百分数：至少命中一个锚点，否则判定无据
- * - 另需主题词重叠（避免数字巧合）
- */
 export function isClaimGroundedInCitation(claim: string, citation: Citation): boolean {
-  const blob = citationBlob(citation);
-  // 短中文题名也允许进入核对（原先 <12 会误杀「嗜铬细胞瘤术前准备」一类标题）
-  if (blob.length < 6) return false;
-
-  const anchors = extractClaimAnchors(claim);
-  let anchorHits = 0;
-  for (const a of anchors) {
-    if (anchorInBlob(a, blob)) anchorHits += 1;
-  }
-
-  // 中文主张 ↔ 英文摘录：用病种映射扩成双语词再打分（否则嗜铬正文挂不上 pheochromocytoma 文献）
-  const terms = [
-    ...extractClaimTerms(claim).filter((t) => t.length >= 2),
-    ...extractQueryTerms(claim).filter((t) => t.length >= 2),
-  ];
-  const uniqTerms = [...new Set(terms.map((t) => t.toLowerCase()))];
-  let termHits = 0;
-  for (const t of uniqTerms) {
-    if (blob.includes(t)) termHits += 1;
-  }
-  const hasStrongTopic =
-    termHits >= 2 || uniqTerms.some((t) => t.length >= 4 && blob.includes(t));
-
-  // 两个以上关键数字都能在摘录里找到 → 足够让用户核对
-  if (anchorHits >= 2) return true;
-  if (anchorHits >= 1 && (termHits >= 1 || uniqTerms.length === 0)) return true;
-
-  if (anchors.length === 0) {
-    if (hasStrongTopic) return true;
-    if (termHits >= 2) return true;
-    if (uniqTerms.some((t) => t.length >= 4 && blob.includes(t))) return true;
-    return false;
-  }
-
-  // 有数字但摘录全不对上：
-  // - 含「24%~50%」这类区间流行病学数字 → 必须拒绝（不能只因病种相同就挂假数字）
-  // - 病例点值（年龄、单次化验）+ 主题明显命中 → 允许保留
-  if (anchorHits === 0) {
-    if (anchors.some((a) => /~/.test(a))) return false;
-    return hasStrongTopic;
-  }
-  return false;
+  return locateCitationPassage(claim, citation) !== null;
 }
 
 /** 截取标记所在短句，供与文献摘录对照 */
@@ -193,7 +159,10 @@ export function extractClaimAroundMarker(
   markerLen: number
 ): string {
   if (!fullText || markerIndex < 0) return '';
-  const before = fullText.slice(0, markerIndex);
+  let before = fullText.slice(0, markerIndex);
+  // 常见写法为「结论。[参考文献 1]」，标记属于前句，不能错拿后一句核对。
+  const afterSentence = /[。；！？][ \t]*(?:\[参考文献\s*[^\]]+\][ \t]*)*$/.exec(before);
+  if (afterSentence) before = before.slice(0, afterSentence.index);
   const after = fullText.slice(markerIndex + markerLen);
   const boundaryBefore = Math.max(
     before.lastIndexOf('。'),
@@ -202,14 +171,13 @@ export function extractClaimAroundMarker(
     before.lastIndexOf('！'),
     before.lastIndexOf('？')
   );
-  const start = boundaryBefore >= 0 ? boundaryBefore + 1 : Math.max(0, markerIndex - 100);
+  const start = boundaryBefore + 1;
   const afterBoundary = after.search(/[。；\n！？]/);
   const end =
     afterBoundary >= 0
       ? markerIndex + markerLen + afterBoundary
-      : Math.min(fullText.length, markerIndex + markerLen + 80);
-  return fullText
-    .slice(start, end)
+      : fullText.length;
+  return (afterSentence ? before.slice(start) : fullText.slice(start, end))
     .replace(/\[(?:参考文献\s*[^\]]+|来源\s*[:：][^\]]+)\]/g, '')
     .replace(/⟪|⟫/g, '')
     .replace(/\s+/g, ' ')
@@ -218,23 +186,21 @@ export function extractClaimAroundMarker(
 
 /**
  * 去掉「正文主张在对应文献标题/摘要中找不到支撑」的 [参考文献 k]。
- * 保留仍能对上的编号；一个标记下全部对不上则删除该标记。
+ * 保留仍能对上的编号，无法找到依据时在对应位置标出未核实。
  */
 export function groundCitationMarkers(content: string, citations: Citation[]): string {
-  if (!content || citations.length === 0) return content;
+  if (!content) return content;
+  const unsupported = `[来源: ${UNGROUNDED_SOURCE_LABEL}]`;
 
   return content.replace(/\[参考文献\s*([^\]]*)\]/g, (full, inner: string, offset: number) => {
-    const nums = String(inner)
-      .split(/[,，、\s]+/)
-      .map((s) => parseInt(s.trim(), 10))
-      .filter((n) => Number.isFinite(n) && n >= 1 && n <= citations.length);
-    if (nums.length === 0) return '';
+    const nums = parseRefIndices(inner).filter((n) => n <= citations.length);
+    if (nums.length === 0) return unsupported;
 
     const claim = extractClaimAroundMarker(content, offset, full.length);
-    const kept = [...new Set(nums)].filter((n) =>
+    const kept = nums.filter((n) =>
       isClaimGroundedInCitation(claim, citations[n - 1])
     );
-    if (kept.length === 0) return '';
+    if (kept.length === 0) return unsupported;
     return `[参考文献 ${kept.sort((a, b) => a - b).join(',')}]`;
   });
 }

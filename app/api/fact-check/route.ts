@@ -1,3 +1,6 @@
+import { modelEndpoint } from '@/lib/model-endpoint';
+import { fetchSearchJson, searchErrorResponse } from '@/lib/search-request';
+
 export const runtime = 'edge';
 
 /**
@@ -7,9 +10,7 @@ export const runtime = 'edge';
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const apiUrl =
-      body.apiUrl || process.env.DEEPSEEK_API_URL || 'https://api.deepseek.com/v1/chat/completions';
-    const apiKey = body.apiKey || process.env.DEEPSEEK_API_KEY || '';
+    const { apiUrl, apiKey } = modelEndpoint(body);
     const model = body.model || 'deepseek-chat';
 
     if (!apiKey) {
@@ -22,8 +23,11 @@ export async function POST(req: Request) {
       return Response.json({ error: 'messages 不能为空' }, { status: 400 });
     }
 
-    const upstream = await fetch(apiUrl, {
+    const data = await fetchSearchJson<{
+      choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
+    }>(apiUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
@@ -35,26 +39,15 @@ export async function POST(req: Request) {
         temperature: 0,
       }),
       signal: req.signal,
-    });
-
-    if (!upstream.ok) {
-      const errText = await upstream.text();
-      return Response.json(
-        { error: `复核请求失败: ${upstream.status} - ${errText.slice(0, 400)}` },
-        { status: upstream.status }
-      );
+    }, 45_000);
+    const choice = data?.choices?.[0];
+    const content = choice?.message?.content;
+    if (typeof content !== 'string' || !content.trim() ||
+        (choice?.finish_reason && choice.finish_reason !== 'stop')) {
+      return Response.json({ error: '未收到完整复核结果' }, { status: 502 });
     }
-
-    const data = (await upstream.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const content = data.choices?.[0]?.message?.content ?? '';
     return Response.json({ content });
   } catch (err: unknown) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      return Response.json({ error: 'aborted' }, { status: 499 });
-    }
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return Response.json({ error: message }, { status: 500 });
+    return searchErrorResponse(err, '复核请求');
   }
 }

@@ -19,7 +19,7 @@ describe('citation-quality', () => {
     assert.equal(a, b);
   });
 
-  it('enrichCitationSnippets fills empty snippet from title', () => {
+  it('does not present a title as an abstract', () => {
     const [c] = enrichCitationSnippets([
       {
         title: 'Pheochromocytoma perioperative hypotension management review',
@@ -28,7 +28,47 @@ describe('citation-quality', () => {
         snippet: '',
       },
     ]);
-    assert.ok((c.snippet || '').includes('Pheochromocytoma'));
+    assert.equal(c.snippet, undefined);
+    assert.deepEqual(enrichCitationSnippets([c]), [c]);
+  });
+
+  it('preserves URL identifiers and case while dropping tracking parameters', () => {
+    const key = normalizeCitationUrl('https://EXAMPLE.org/article?utm_medium=x&lang=en&id=ABC#page=1');
+    assert.equal(key, normalizeCitationUrl('https://example.org/article?id=ABC&lang=en'));
+    assert.notEqual(key, normalizeCitationUrl('https://example.org/article?id=abc&lang=en'));
+    assert.notEqual(normalizeCitationUrl('https://ex.com/#!/a'), normalizeCitationUrl('https://ex.com/#!/b'));
+    assert.notEqual(normalizeCitationUrl('https://ex.com/X'), normalizeCitationUrl('https://ex.com/x'));
+  });
+
+  it('joins PMID and DOI aliases without losing the abstract or conflating conflicting PMIDs', () => {
+    const title = 'Complete article title';
+    const rows = dedupeCitationsByUrl([
+      { title, link: 'https://doi.org/10.1000%2FX' },
+      { title, link: 'https://pubmed.ncbi.nlm.nih.gov/123/' },
+      { title, link: 'https://publisher.org/?id=X', doi: 'doi: 10.1000/x', pmid: '123', abstract: 'A' },
+      { title, link: 'https://publisher.org/?id=Y', doi: '10.1000/x', pmid: '456' },
+    ]);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].abstract, 'A');
+    assert.equal(rows[0].doi, '10.1000/x');
+    assert.equal(rows[1].pmid, '456');
+  });
+
+  it('enriches already numbered citations without reordering or exceeding the limit', () => {
+    const fixed = { title: 'Published report title', link: 'https://doi.org/10.1000/p' };
+    const rows = appendCitationsPreserveOrder([fixed], [
+      { title: 'More complete report title', link: 'https://pubmed.ncbi.nlm.nih.gov/7/', doi: '10.1000/P', abstract: 'Example' },
+    ], 1);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].link, fixed.link);
+    assert.equal(rows[0].pmid, '7');
+    assert.equal(rows[0].abstract, 'Example');
+  });
+
+  it('keeps an article and its associated video separate even when they share a landing page', () => {
+    const article: Citation = { title: 'Article title', link: 'https://example.org/article' };
+    const mixed = dedupeCitationsByUrl([article, { ...article, metasoScope: 'video' }]);
+    assert.equal(mixed.length, 2);
   });
 
   it('allows short Metaso document/image/video titles', () => {

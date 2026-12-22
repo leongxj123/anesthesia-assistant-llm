@@ -109,12 +109,10 @@ export async function blobToAsrWav(
   const ctx = new AudioCtx();
   try {
     const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-    let { samples, sampleRate } = audioBufferToMonoFloat32(decoded, ASR_TARGET_SAMPLE_RATE);
+    const { samples, sampleRate } = audioBufferToMonoFloat32(decoded, ASR_TARGET_SAMPLE_RATE);
     const durationSec = samples.length / sampleRate;
-    if (durationSec > maxDuration) {
-      samples = samples.slice(0, Math.floor(maxDuration * sampleRate));
-    }
-    const wav = encodeWavPcm16(samples, sampleRate);
+    const clipped = durationSec > maxDuration ? samples.slice(0, Math.floor(maxDuration * sampleRate)) : samples;
+    const wav = encodeWavPcm16(clipped, sampleRate);
     if (wav.size > ASR_MAX_BYTES) {
       throw new Error(`音频过大（${(wav.size / 1024 / 1024).toFixed(1)}MB），请缩短录音（≤120 秒）`);
     }

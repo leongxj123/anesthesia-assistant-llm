@@ -38,7 +38,8 @@ describe('sanitizeSourceMarkers', () => {
   it('downgrades named guideline when no numbered cites', () => {
     const out = sanitizeSourceMarkers('建议 [来源: ESC心房颤动管理指南, 2020]', false);
     assert.equal(out.includes('ESC'), false);
-    assert.equal(out.includes('[来源: Skill/内置知识（未核对最新版）]'), true);
+    assert.equal(out.includes('[来源: 证据不足/未核实]'), true);
+    assert.equal(out.includes('Skill'), false);
   });
 
   it('keeps named guideline when numbered cites exist', () => {
@@ -60,11 +61,23 @@ describe('sanitizeEvidenceMarkers', () => {
       0
     );
     assert.equal(out.includes('参考文献'), false);
-    assert.equal(out.includes('[来源: Skill/内置知识（未核对最新版）]'), true);
+    assert.equal(out.includes('[来源: 证据不足/未核实]'), true);
+    assert.equal(out.includes('Skill'), false);
   });
 });
 
 describe('formatNumberedCitations', () => {
+  it('labels metadata-only records and preserves abstract conclusions and identifiers', () => {
+    const items = formatNumberedCitations([
+      { title: 'Metadata only', link: 'https://ex.org/a', snippet: 'Metadata only' },
+      { title: 'Full record', link: 'https://ex.org/b', source: 'pubmed', date: '2023', pmid: '421',
+        doi: '10.1000/abc', publicationTypes: ['Systematic Review'], abstract: 'Start ' + 'x'.repeat(1700) + ' Conclusion' },
+    ]);
+    assert.match(items, /未获取摘要。不得据此推断具体数值/);
+    assert.match(items, /2023.*Systematic Review.*PMID 421.*DOI 10.1000\/abc/);
+    assert.match(items, /Start.*中间省略.*Conclusion/);
+  });
+
   it('numbers from 1', () => {
     const text = formatNumberedCitations([
       { title: 'A', link: 'https://a', source: 'pubmed' },

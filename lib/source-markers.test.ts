@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it } from 'node:test';
 import {
   classifySourceMarker,
   decorateSourceMarkersHtml,
+  decorateSourceMarkerNodes,
   parseRefIndices,
 } from './source-markers';
 
@@ -10,6 +13,7 @@ describe('parseRefIndices', () => {
   it('parses multiple indices', () => {
     assert.deepEqual(parseRefIndices('[参考文献 1,3]'), [1, 3]);
     assert.deepEqual(parseRefIndices('[参考文献 2、10]'), [2, 10]);
+    assert.deepEqual(parseRefIndices('[参考文献 1a,1-3,2.4,3,3]'), [3]);
   });
 });
 
@@ -48,4 +52,11 @@ describe('decorateSourceMarkersHtml', () => {
     assert.ok(html.includes('>Skill 内置</span>'));
     assert.equal(/>\[参考文献 9\]</.test(html), false);
   });
+});
+
+it('keeps a complete source context across emphasized Markdown fragments', () => {
+  const children = ['上文。', createElement('strong', { key: 'one' }, '死亡率'), '为2%。[参考文献 1]下一句。'];
+  const html = renderToStaticMarkup(createElement('p', null, decorateSourceMarkerNodes(children, { onClick() {} })));
+  assert.ok(html.includes('点击定位：死亡率为2%'));
+  assert.ok(!html.includes('点击定位：下一句'));
 });

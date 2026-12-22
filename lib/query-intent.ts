@@ -1,14 +1,26 @@
+export function planningInput(text: string): string {
+  return text.length <= 2000 ? text : text.slice(0, 1180) + '\n…\n' + text.slice(-800);
+}
+
+export function explicitlyDeclinesSearch(userInput: string): boolean {
+  const t = (userInput.split('[用户输入]').at(-1) || '').trim().replace(/\s+/g, ' ');
+  return !t.startsWith('[患者资料]') &&
+    /(不要|无需|不用|关闭|别|禁止|不必|不需要|请勿)\s*(再次?|进行)?\s*(?:文献)?\s*(联网|检索|搜索|上网)/.test(t);
+}
+
 /**
  * 判断本轮是否应跳过联网/文献检索。
  * 典型误用：总结/改写/「当前意见是什么」仍开检索 → Agent 跑偏或抱怨缺病例。
  */
 export function shouldSkipLiteratureSearch(userInput: string, isFollowUp: boolean): boolean {
-  if (!isFollowUp) return false;
-
-  const t = userInput.trim().replace(/\s+/g, ' ');
+  // 上传资料里的文字不应被误当成用户的联网指令。
+  const t = (userInput.split('[用户输入]').at(-1) || '').trim().replace(/\s+/g, ' ');
+  if (explicitlyDeclinesSearch(userInput)) return true;
+  if (!isFollowUp || t.startsWith('[患者资料]')) return false;
   if (!t) return true;
 
-  if (/不要检索|无需检索|不用检索|关闭检索|别搜索|基于上文|根据上文|仅根据上文|不要联网/.test(t)) {
+  if (/联网|检索|搜索|查找|查询|搜一下|最新.{0,8}(指南|共识|文献|证据|研究)|原文链接/.test(t)) return false;
+  if (/基于上文|根据上文/.test(t)) {
     return true;
   }
 
@@ -25,7 +37,7 @@ export function shouldSkipLiteratureSearch(userInput: string, isFollowUp: boolea
   // 「当前会诊意见 / 结论是什么」——应基于上文汇总，无需再搜
   if (
     /(当前|现在|目前|最终)?(的)?(会诊)?意见是什么/.test(t) ||
-    /所以(呢|当前|现在)?/.test(t) ||
+    /^所以(呢|当前|现在)?[？?。！!]*$/.test(t) ||
     /^(结论|汇总|归纳)(一下|是什么)?$/.test(t) ||
     /给出(当前|现在|最终)?(结论|意见)/.test(t) ||
     /把(上面|上文|之前).{0,8}(总结|汇总|归纳)/.test(t)
@@ -34,7 +46,7 @@ export function shouldSkipLiteratureSearch(userInput: string, isFollowUp: boolea
   }
 
   // 短追问且明显是格式/长度/确认类
-  if (t.length <= 48 && /(总结|概括|精简|压缩|改写|润色|翻译|排版|只要|仅要|意见是什么|结论是什么)/.test(t)) {
+  if (t.length <= 48 && /(总结|概括|精简|压缩|改写|润色|翻译|排版|意见是什么|结论是什么)/.test(t)) {
     return true;
   }
 
@@ -71,19 +83,14 @@ export function buildAgentConversationContext(
   messages: Array<{ role: string; content: string }>,
   maxChars = 3200
 ): string {
-  const parts: string[] = [];
-  let used = 0;
-  for (const m of messages) {
-    if (m.role !== 'user' && m.role !== 'assistant') continue;
-    const text = m.content.trim();
-    if (!text) continue;
+  const turns = messages.filter((m) => ['user', 'assistant'].includes(m.role) && m.content.trim());
+  const first = turns.find((m) => m.role === 'user');
+  const pinned = first && turns.length > 1 ? `[最初资料]\n${first.content.trim().slice(0, Math.floor(maxChars / 3))}\n\n` : '';
+  const latest = turns.filter((m) => !pinned || m !== first).map((m) => {
     const label = m.role === 'user' ? '用户' : '助手';
-    const chunk = `[${label}]\n${text.slice(0, 1400)}`;
-    if (used + chunk.length > maxChars) break;
-    parts.push(chunk);
-    used += chunk.length;
-  }
-  return parts.join('\n\n');
+    return `[${label}]\n${m.content.trim().slice(-1200)}`;
+  }).join('\n\n');
+  return (pinned + latest.slice(-Math.max(1, maxChars - pinned.length))).slice(0, maxChars);
 }
 
 /**
@@ -97,9 +104,7 @@ export function buildLiteratureFilterQuery(
     .filter((m) => m.role === 'user')
     .map((m) => m.content.trim())
     .filter(Boolean);
-  const longest = [...priorUsers].sort((a, b) => b.length - a.length)[0] || '';
-  if (longest && longest !== userInput.trim() && longest.length > 80) {
-    return `${longest.slice(0, 1600)}\n${userInput}`;
-  }
-  return userInput;
+  const first = priorUsers.find((text) => text.length > 80);
+  const last = priorUsers.at(-1);
+  return [...new Set([userInput, last?.slice(-800), first?.slice(0, 800)])].filter(Boolean).join('\n');
 }

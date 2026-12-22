@@ -20,7 +20,7 @@ export interface AppSettings {
   metasoScopes?: MetasoScope[];
   /**
    * 回复前事实/数字复核（默认开启）。
-   * 流式生成结束后再调一次低温模型，只降级无据数字、不另编数值。
+   * 正文生成结束后可扫描证据缺口，再由低温模型提出问题。正文保留原稿。
    */
   replyFactCheckEnabled?: boolean;
 }
@@ -32,8 +32,23 @@ export interface MessageImage {
 
 export interface MessageFactCheckMeta {
   /** revised = 发现待核对问题（正文保留原稿并划线） */
-  status: 'ok' | 'revised';
-  issues: Array<{ quote?: string; what: string; action: string }>;
+  status: 'ok' | 'revised' | 'incomplete';
+  note?: string;
+  issues: Array<{ quote?: string; anchor?: string; what: string; action: string }>;
+}
+
+/** 一条正文主张与一篇文献的核对结果。页码来自 PDF 解析器，编号始终绑定该条回复。 */
+export interface EvidenceCheck {
+  ref: number;
+  claim: string;
+  status: 'direct' | 'partial' | 'excerpt' | 'conflict' | 'unknown';
+  basis: 'pdf' | 'abstract' | 'snippet' | 'none';
+  quote?: string;
+  page?: number;
+  section?: string;
+  /** 只有程序核对了同一文件、同一页及独立识图返回的引句才设为 matched。 */
+  visual?: 'matched' | 'unconfirmed' | 'unavailable';
+  reason: string;
 }
 
 export interface ChatMessage {
@@ -43,6 +58,17 @@ export interface ChatMessage {
   /** Vision 原图（仅 user）；多轮时一并回传给 deepseek-flash */
   images?: MessageImage[];
   citations?: Citation[];
+  evidenceChecks?: EvidenceCheck[];
+  evidenceNotices?: string[];
+  /** 仅供复核，序号紧接正文引用，不因正文未引用而丢弃。 */
+  reviewCitations?: Citation[];
+  generation?: 'streaming' | 'interrupted' | 'stopped';
+  generationError?: string;
+  retrievalWarnings?: string[];
+  /** 初次检索的实际调用情况。手动补查结果不参与原文引用编号。 */
+  retrieval?: SourceReport[];
+  /** 该轮检索使用的表单背景，不含年龄、性别、检验和备注，不随其后编辑改变。 */
+  searchContext?: string;
   /**
    * 秘塔图片/视频等多媒体（不参与正文参考文献编号裁剪；供证据不足预览旁路展示）
    */
@@ -56,6 +82,10 @@ export interface ChatMessage {
 export interface Citation {
   title: string;
   link: string;
+  pdfUrl?: string;
+  pdfTitle?: string;
+  excerptOmitted?: boolean;
+  pdfStatus?: 'read' | 'partial' | 'unavailable' | 'mismatch';
   date?: string;
   authors?: string[];
   source?: 'pubmed' | 'metaso' | 'deepseek';
@@ -65,10 +95,22 @@ export interface Citation {
   thumbnailUrl?: string;
   journal?: string;
   pmid?: string;
+  doi?: string;
+  publicationTypes?: string[];
+  abstract?: string;
   snippet?: string;
+  /** 已按这一条链接专门提取的正文节选。仍按摘录核对。 */
+  pageExcerpt?: boolean;
 }
 
 export type LiteratureSource = 'pubmed' | 'metaso' | 'deepseek';
+
+export interface SourceReport {
+  source: LiteratureSource;
+  status: 'unused' | 'failed' | 'partial' | 'done';
+  count: number;
+  followUp?: { citations: Citation[]; partial: boolean };
+}
 
 /** 来源权重（1–10）：相关度接近时优先高权重源 */
 export type SourceWeights = Record<LiteratureSource, number>;
@@ -99,6 +141,8 @@ export interface PatientFormSnapshot {
 
 export interface Conversation {
   id: string;
+  /** 重生成或编辑时保留原对话，指向上一版本。 */
+  versionOf?: string;
   title: string;
   mode: ChatMode;
   messages: ChatMessage[];

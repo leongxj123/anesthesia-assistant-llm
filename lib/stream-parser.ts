@@ -15,105 +15,72 @@ export async function parseSSEStream(
 ) {
   const reader = response.body?.getReader();
   if (!reader) {
-    callbacks.onError('无法读取响应流');
+    if (!signal?.aborted) callbacks.onError('无法读取响应流');
     return;
   }
 
   const decoder = new TextDecoder();
   let buffer = '';
-  let finished = false;
-
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    callbacks.onDone();
+  let hasContent = false;
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  const resetTimeout = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { timedOut = true; cancel(); }, 90_000);
   };
 
-  const onAbort = () => {
-    void reader.cancel().catch(() => {});
-  };
-  if (signal) {
-    if (signal.aborted) {
-      onAbort();
-      finish();
-      return;
+  // 兼容按行发送的 OpenAI 格式。只有收到明确终止标记才能进入事实复核。
+  function consume(line: string): boolean {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return false;
+    const data = trimmed.slice(5).trim();
+    if (!data) return false;
+    if (data === '[DONE]') return true;
+    const parsed = JSON.parse(data);
+    if (parsed?.error) throw new Error('上游返回生成错误');
+    const choice = parsed?.choices?.[0];
+    if (!choice) return false;
+    const delta = choice.delta;
+    if (Array.isArray(delta?.citations)) callbacks.onCitations?.(delta.citations);
+    if (typeof delta?.reasoning_content === 'string') callbacks.onReasoning?.(delta.reasoning_content);
+    if (typeof delta?.content === 'string' && delta.content) {
+      if (delta.content.trim()) hasContent = true;
+      callbacks.onContent(delta.content);
     }
-    signal.addEventListener('abort', onAbort, { once: true });
+    if (choice.finish_reason === 'length') throw new Error('达到生成长度上限');
+    if (choice.finish_reason && choice.finish_reason !== 'stop') throw new Error('生成未正常结束');
+    return choice.finish_reason === 'stop';
   }
 
+  signal?.addEventListener('abort', cancel, { once: true });
+  let complete = false;
+  let error = '响应提前结束';
   try {
-    while (true) {
-      if (signal?.aborted) {
-        finish();
-        return;
-      }
-
+    if (signal?.aborted) return;
+    resetTimeout();
+    while (!complete && !signal?.aborted) {
       const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
+      if (signal?.aborted || timedOut) break;
+      buffer += decoder.decode(value, { stream: !done });
       const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
+      buffer = done ? '' : lines.pop() || '';
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith(':')) continue;
-        if (!trimmed.startsWith('data:')) continue;
-
-        const data = trimmed.slice(5).trim();
-        if (data === '[DONE]') {
-          finish();
-          return;
-        }
-
-        try {
-          const parsed = JSON.parse(data);
-          const choice = parsed.choices?.[0];
-          if (!choice) continue;
-
-          if (choice.delta?.citations && callbacks.onCitations) {
-            callbacks.onCitations(
-              choice.delta.citations.map(
-                (c: { title?: string; link?: string; date?: string; authors?: string[] }) => ({
-                  title: c.title || '',
-                  link: c.link || '',
-                  date: c.date,
-                  authors: c.authors,
-                })
-              )
-            );
-          }
-
-          if (choice.delta?.reasoning_content && callbacks.onReasoning) {
-            callbacks.onReasoning(choice.delta.reasoning_content);
-          }
-
-          if (choice.delta?.content) {
-            callbacks.onContent(choice.delta.content);
-          }
-
-          if (choice.finish_reason === 'stop' || choice.finish_reason === 'tool_calls') {
-            finish();
-            return;
-          }
-        } catch {
-          // Skip unparseable lines
-        }
+        if (consume(line)) { complete = true; break; }
       }
+      if (done) break;
+      if (lines.some((line) => line.trimStart().startsWith('data:'))) resetTimeout();
     }
-    finish();
   } catch (err) {
-    if (signal?.aborted) {
-      finish();
-      return;
-    }
-    callbacks.onError(err instanceof Error ? err.message : '流解析错误');
+    error = err instanceof Error && err.message === '达到生成长度上限'
+      ? err.message : '生成中断或响应格式异常';
   } finally {
-    if (signal) signal.removeEventListener('abort', onAbort);
-    try {
-      reader.releaseLock();
-    } catch {
-      /* already canceled */
-    }
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+    cancel();
+    reader.releaseLock();
   }
+  if (signal?.aborted) return;
+  if (complete && hasContent) callbacks.onDone();
+  else callbacks.onError(timedOut ? '等待回复超时' : complete ? '未收到回复正文' : error);
 }

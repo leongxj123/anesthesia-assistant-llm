@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import type { ChatMessage } from './types';
 import {
   buildConversationMarkdown,
   buildConversationPrintHtml,
   buildMessagePrintHtml,
+  buildMessageCopyText,
   defaultExportFilename,
 } from './export-conversation';
 
@@ -140,5 +142,79 @@ describe('defaultExportFilename', () => {
     const name = defaultExportFilename('a/b:c*');
     assert.equal(name.includes('/'), false);
     assert.equal(name.endsWith('.md'), true);
+  });
+});
+
+describe('message export parity', () => {
+  const message: ChatMessage = {
+    id: 'reply', role: 'assistant', timestamp: 2,
+    content: '**正文** ⟪待复核原句⟫[参考文献 2]',
+    generation: 'interrupted', generationError: '网络中断',
+    retrievalWarnings: ['学术检索暂缓（HTTP 429）'],
+    factCheck: {
+      status: 'incomplete', note: '请人工核对相关资料',
+      issues: [{ quote: '⟪待复核原句⟫', what: '原文未提及', action: '核对补检资料[参考文献 3]' }],
+    },
+    reasoning: '思考文本',
+    citations: [
+      { title: '未使用资料', link: 'https://example.org/drop' },
+      { title: '正文资料', link: 'https://example.org/a', source: 'pubmed', doi: '10.1000/example',
+        abstract: '已获取的摘要', publicationTypes: ['Meta-Analysis'] },
+    ],
+    reviewCitations: [{ title: '补充资料', link: 'https://example.org/b', snippet: '补充摘录' }],
+    mediaCitations: [{ title: '示例视频', link: 'https://example.org/media', source: 'metaso', metasoScope: 'video' }],
+  };
+  const options = { title: '对话', mode: 'consultation' as const, messages: [message] };
+
+  it('retains generation, review and retrieval warnings plus grouped evidence in every output', () => {
+    const copy = buildMessageCopyText(message);
+    const markdown = buildConversationMarkdown(options);
+    const print = buildMessagePrintHtml({ ...message, title: '单条回复' });
+    const conversation = buildConversationPrintHtml(options);
+    for (const value of [copy, markdown, print, conversation]) {
+      for (const text of ['生成中断', '网络中断', '学术检索暂缓', '复核未完成', '请人工核对相关资料',
+        '原句', '待复核原句', '原文未提及', '核对补检资料[参考文献 2]', '正文资料', '10.1000/example',
+        '已获取的摘要', 'Meta-Analysis', '补检文献', '补充资料', '补充摘录', '示例视频', 'https://example.org/media']) {
+        assert.ok(value.includes(text), 'missing ' + text);
+      }
+      assert.doesNotMatch(value, /⟪|⟫|未使用资料|参考文献 3/);
+    }
+    assert.match(copy, /1\. \*\*\[PubMed\]\*\*/);
+    assert.match(markdown, /2\. \*\*\[其他\]\*\*/);
+    assert.match(print, /<li value="2">/);
+    assert.match(print, /<title>单条回复<\/title>/);
+    assert.doesNotMatch(copy + print, /思考文本/);
+    assert.match(conversation, /思考文本/);
+    assert.equal(message.content, '**正文** ⟪待复核原句⟫[参考文献 2]');
+  });
+
+  it('retains supplemental references without any body citation and marks stopped messages', () => {
+    const result = buildMessageCopyText({
+      ...message, content: '未完成', generation: 'stopped', citations: [], factCheck: {
+        status: 'revised', issues: [{ what: '待核事实', action: '参考[参考文献 1]' }],
+      },
+    });
+    assert.match(result, /已停止生成/);
+    assert.match(result, /待核对问题/);
+    assert.match(result, /参考\[参考文献 1\]/);
+    assert.match(result, /1\. \*\*\[其他\]\*\*/);
+  });
+
+  it('escapes untrusted fields and does not automatically fetch attachments or external media', () => {
+    const unsafe: ChatMessage = {
+      ...message, content: '<script>bad()</script>\n\n[unsafe](javascript:bad)\n\n![demo](https://example.org/image)',
+      images: [{ dataUrl: 'data:image/png;base64,hidden-original', name: 'x' }],
+      reviewCitations: [{ title: '<b>test</b>', link: 'javascript:bad', abstract: '<iframe>data</iframe>' }],
+      retrievalWarnings: ['<input>'], reasoning: '</details><script>bad()</script>',
+      factCheck: { status: 'revised', issues: [{ quote: '<script>', what: '<img>', action: '<form>' }] },
+    };
+    const html = buildConversationPrintHtml({ ...options, messages: [unsafe] });
+    const md = buildConversationMarkdown({ ...options, messages: [unsafe] });
+    for (const output of [html, md]) {
+      assert.doesNotMatch(output, /<script>|<iframe>|<input>|<img\b|javascript:bad|hidden-original|!\[demo\]/i);
+      assert.match(output, /&lt;script&gt;/);
+      assert.match(output, /https:\/\/example.org\/image/);
+      assert.match(output, /图片附件/);
+    }
   });
 });

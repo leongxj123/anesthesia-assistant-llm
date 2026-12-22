@@ -1,4 +1,26 @@
 import type { Citation } from './types';
+import { citationProvenance } from './citation-quality';
+
+/** 网页署名可能属于转载者或编辑，不能据此认定论文作者。 */
+export function citationAuthors(c: Citation, limit = Infinity): string {
+  if (!c.authors?.length) return '';
+  const names = c.authors.slice(0, limit).join(', ') + (c.authors.length > limit ? ' et al.' : '');
+  return c.source === 'pubmed' ? names : '检索记录署名 ' + names;
+}
+
+/** 网页更新时间不能充当指南发表年份。保留检索站原始日期，同时说明其归属。 */
+export function citationDate(c: Citation): string {
+  if (!c.date) return '';
+  const date = c.date.replace(/^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}.*$/, '$1');
+  return c.source === 'pubmed' ? date : (c.source === 'deepseek' ? '网页日期 ' : '检索记录日期 ') + date;
+}
+
+/** 只接受完整正整数。令 1.5、1a、1-3 等不明确写法无法误指向第 1 篇。 */
+export function parseRefIndices(innerOrFull: string): number[] {
+  const inner = innerOrFull.replace(/^\[|\]$/g, '').trim().replace(/^参考文献\s*/, '');
+  return [...new Set(inner.split(/[,，、\s]+/).filter((n) => /^\d+$/.test(n))
+    .map(Number).filter((n) => Number.isSafeInteger(n) && n >= 1))];
+}
 
 /** 将引用列表格式化为注入 Prompt 的编号块（1..n） */
 export function formatNumberedCitations(citations: Citation[]): string {
@@ -19,13 +41,24 @@ export function formatNumberedCitations(citations: Citation[]): string {
                     : '[秘塔学术]'
               : '';
       const title = (c.title || '').trim();
-      const snip = (c.snippet || '').trim();
-      // 标题也是可核对依据的一部分（DeepSeek 常把句子片段放进 title）
-      const verify = (snip && snip !== title ? `${title}\n${snip}` : title || snip).slice(0, 480);
-      const extra = verify
-        ? `\n可核对摘录（标题+摘要均可作为挂靠依据）: ${verify}`
-        : '\n可核对摘录: （无标题无摘要——本条禁止引用）';
-      return `[${i + 1}] ${srcTag} ${title}${c.journal ? ' · ' + c.journal : ''} - ${c.link || ''}${extra}`;
+      const abstract = c.abstract?.trim();
+      const snippet = c.excerptOmitted ? undefined : c.snippet?.trim();
+      const text = abstract || (snippet !== title ? snippet : '');
+      const metadata = [
+        citationProvenance(c), c.journal, citationDate(c), c.publicationTypes?.join('、'),
+        c.pmid && 'PMID ' + c.pmid, c.doi && 'DOI ' + c.doi,
+      ].filter(Boolean).join(' · ');
+      const heading = '[' + (i + 1) + '] ' + srcTag + ' ' + title +
+        (metadata ? ' · ' + metadata : '') + ' - ' + c.link;
+      if (!text) return heading + '\n仅有题录，未获取摘要。不得据此推断具体数值或研究结论。';
+      if ((c.pdfStatus === 'read' || c.pdfStatus === 'partial') && !abstract && text.startsWith('【PDF 第 ')) {
+        return heading + '\nPDF 原文窗口（仅限所示片段，勿拼接不同段落）\n' + text.slice(0, 2600);
+      }
+      const limit = abstract ? 1600 : 800;
+      const excerpt = text.length <= limit
+        ? text
+        : text.slice(0, Math.floor(limit / 2)) + ' …[中间省略]… ' + text.slice(-Math.floor(limit / 2));
+      return heading + '\n' + (abstract ? '摘要' : '摘录') + '（仅可引用明确出现的内容）\n' + excerpt;
     })
     .join('\n');
 }
@@ -41,11 +74,7 @@ export function sanitizeCitationMarkers(content: string, maxIndex: number): stri
 
   return content.replace(/\[参考文献\s*([^\]]*)\]/g, (_full, inner: string) => {
     if (stripAll) return '';
-    const nums = String(inner)
-      .split(/[,，、\s]+/)
-      .map((s) => parseInt(s.trim(), 10))
-      .filter((n) => Number.isFinite(n) && n >= 1 && n <= maxIndex);
-    const unique = [...new Set(nums)];
+    const unique = parseRefIndices(inner).filter((n) => n <= maxIndex);
     if (unique.length === 0) return '';
     return `[参考文献 ${unique.join(',')}]`;
   });
@@ -74,7 +103,7 @@ function looksLikeNamedGuideline(label: string): boolean {
 /**
  * 校正 [来源: …]：
  * - 空/占位 / 旧「专家经验」类 → 证据不足/未核实（诚实降级，不伪装权威）
- * - 无编号文献时：具名指南/年份降级为 Skill/内置知识（未核对最新版），避免假权威
+ * - 无编号文献时：具名指南或年份标为未核实，不能伪装成已查过的内置知识
  * - 有编号文献时：软标签与具名来源均保留（编号文献另由 sanitizeCitationMarkers 约束）
  */
 export function sanitizeSourceMarkers(content: string, hasNumberedCitations: boolean): string {
@@ -92,7 +121,7 @@ export function sanitizeSourceMarkers(content: string, hasNumberedCitations: boo
       return `[来源: ${label}]`;
     }
     if (!hasNumberedCitations && looksLikeNamedGuideline(label)) {
-      return '[来源: Skill/内置知识（未核对最新版）]';
+      return `[来源: ${UNGROUNDED_SOURCE_LABEL}]`;
     }
     return `[来源: ${label}]`;
   });
@@ -111,10 +140,7 @@ export function extractCitedRefIndices(content: string): number[] {
   const re = /\[参考文献\s*([^\]]*)\]/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(content)) !== null) {
-    for (const part of String(m[1]).split(/[,，、\s]+/)) {
-      const n = parseInt(part.trim(), 10);
-      if (Number.isFinite(n) && n >= 1) found.add(n);
-    }
+    for (const n of parseRefIndices(m[1])) found.add(n);
   }
   return [...found].sort((a, b) => a - b);
 }
@@ -148,10 +174,7 @@ export function pruneCitationsToReferenced(
   const refNumbers = pruned.map((_, i) => i + 1);
 
   const remapped = content.replace(/\[参考文献\s*([^\]]*)\]/g, (_full, inner: string) => {
-    const nums = String(inner)
-      .split(/[,，、\s]+/)
-      .map((s) => parseInt(s.trim(), 10))
-      .filter((n) => Number.isFinite(n) && oldToNew.has(n));
+    const nums = parseRefIndices(inner).filter((n) => oldToNew.has(n));
     const next = [...new Set(nums.map((n) => oldToNew.get(n)!))].sort((a, b) => a - b);
     if (next.length === 0) return '';
     return `[参考文献 ${next.join(',')}]`;
@@ -212,7 +235,7 @@ export function formatCitationSnippetForDisplay(raw: string): string {
 
 /** 抓取标题常为半截句子时，回退到期刊名或占位 */
 export function displayCitationTitle(c: Citation): string {
-  const title = (c.title || '').trim();
+  const title = (c.pdfTitle || c.title || '').trim();
   const journal = (c.journal || '').trim();
   if (!title) return journal || '（无标题）';
   const looksFragment =

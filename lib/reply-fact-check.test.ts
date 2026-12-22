@@ -37,10 +37,14 @@ describe('parseFactCheckResponse', () => {
     assert.equal(out.issues[0].quote, '999mg');
   });
 
-  it('falls back on garbage', () => {
-    const out = parseFactCheckResponse('不是json', '草稿');
-    assert.equal(out.status, 'ok');
-    assert.equal(out.content, '草稿');
+  it('never passes an invalid, missing or contradictory review', () => {
+    for (const raw of ['', '不是json', '{}', '{"status":"ok"}', '{"status":"ok","issues":[null]}',
+      '[{"status":"ok","issues":[]}]', '示例 {"status":"ok","issues":[]}',
+      '{"status":"revised","issues":[]}', '{"status":"error","issues":[]}']) {
+      const out = parseFactCheckResponse(raw, '草稿');
+      assert.equal(out.status, 'incomplete');
+      assert.equal(out.content, '草稿');
+    }
   });
 });
 
@@ -91,6 +95,15 @@ describe('locateIssueSpan / annotateFactCheckIssues', () => {
     assert.equal((out.match(/⟪华法林5天⟫/g) || []).length, 1);
   });
 
+  it('avoids nested marks and preserves identical words inside source badges', () => {
+    const text = '见[来源: 测试指南示例]。测试指南示例中的数值。';
+    const out = applyFactCheckUnderlines(text, [
+      { quote: '测试指南示例中的数值', what: '待核', action: '核对' },
+      { quote: '测试指南示例', what: '待核', action: '核对' },
+    ]);
+    assert.equal(out, '见[来源: 测试指南示例]。⟪测试指南示例中的数值⟫。');
+  });
+
   it('skips spans that are only source markers', () => {
     const out = applyFactCheckUnderlines('见[参考文献 1]', [
       { quote: '[参考文献 1]', what: '假引用', action: '删除' },
@@ -135,6 +148,12 @@ describe('unmatchedFactCheckIssues', () => {
 });
 
 describe('parseGapSearchResponse', () => {
+  it('distinguishes invalid results from an explicit empty scan', () => {
+    for (const raw of ['', 'invalid', '{}', '{"queries":[null],"gaps":[]}']) {
+      assert.equal(parseGapSearchResponse(raw).valid, false);
+    }
+    assert.equal(parseGapSearchResponse('{"queries":[],"gaps":[]}').valid, true);
+  });
   it('parses gaps and queries', () => {
     const raw = JSON.stringify({
       gaps: [{ claim: '酚妥拉明剂量', query: 'pheochromocytoma phentolamine dose anesthesia' }],

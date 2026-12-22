@@ -1,11 +1,15 @@
 'use client';
 
-import { useState, useCallback, useMemo } from 'react';
+import { createElement, useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ChatMessage as ChatMessageType, ChatMode, Citation } from '@/lib/types';
+import type { ChatMessage as ChatMessageType, ChatMode, Citation, EvidenceCheck } from '@/lib/types';
+import { EvidenceReview } from '@/components/EvidenceReview';
+import { draftReviewNotice } from '@/lib/evidence-labels';
+import { citationProvenance } from '@/lib/citation-quality';
 import { normalizeMarkdownEmphasis } from '@/lib/markdown-normalize';
-import { openMessagePrintView } from '@/lib/export-conversation';
+import { citationAuthors, citationDate, extractCitedRefIndices } from '@/lib/citation-utils';
+import { buildMessageCopyText, openMessagePrintView } from '@/lib/export-conversation';
 import {
   decorateSourceMarkerNodes,
   type SourceMarkerClickHandler,
@@ -13,39 +17,48 @@ import {
 import {
   decorateFactCheckMarkNodes,
   pickMediaCitations,
-  stripFactCheckMarks,
   type FactCheckMarkClickHandler,
 } from '@/lib/fact-check-display';
-import { unmatchedFactCheckIssues, type FactCheckIssue } from '@/lib/reply-fact-check';
-import type { Components } from 'react-markdown';
+import { prepareFactCheckView, type FactCheckIssue } from '@/lib/reply-fact-check';
+import { summarizeEvidence } from '@/lib/evidence-summary';
+import { isPageReadNotice, retrievalNotices } from '@/lib/source-report';
+import type { Components, ExtraProps } from 'react-markdown';
+import { AnswerSections, ScrollableTable, sectionizeAnswer } from '@/components/AnswerSections';
 import SourcePreviewModal, { type SourcePreviewState } from '@/components/SourcePreviewModal';
 
 function buildMarkdownComponents(
   onSourceClick?: SourceMarkerClickHandler,
   onFactCheckClick?: FactCheckMarkClickHandler,
-  factCheckIssues?: FactCheckIssue[]
+  factCheckIssues?: FactCheckIssue[],
+  evidenceChecks?: EvidenceCheck[]
 ): Components {
   // 先徽章、再划线：避免 ⟪…[参考文献]…⟫ 形成嵌套 button
   const decorate = (children: React.ReactNode) =>
     decorateFactCheckMarkNodes(
-      decorateSourceMarkerNodes(children, { onClick: onSourceClick }),
+      decorateSourceMarkerNodes(children, { onClick: onSourceClick, evidenceChecks }),
       {
         onClick: onFactCheckClick,
         issues: factCheckIssues,
       }
     );
+  const tagged = (tag: 'p' | 'li' | 'td' | 'th' | 'blockquote' | 'h1' | 'h2' | 'h3' | 'h4') =>
+    function MarkdownBlock({ children, ...attributes }: React.HTMLAttributes<HTMLElement> & ExtraProps) {
+      // react-markdown passes its AST node as metadata, not as an HTML attribute.
+      delete attributes.node;
+      return createElement(tag, attributes, decorate(children));
+    };
   return {
-    p: ({ children, ...props }) => <p {...props}>{decorate(children)}</p>,
-    li: ({ children, ...props }) => <li {...props}>{decorate(children)}</li>,
-    td: ({ children, ...props }) => <td {...props}>{decorate(children)}</td>,
-    th: ({ children, ...props }) => <th {...props}>{decorate(children)}</th>,
-    blockquote: ({ children, ...props }) => (
-      <blockquote {...props}>{decorate(children)}</blockquote>
-    ),
-    h1: ({ children, ...props }) => <h1 {...props}>{decorate(children)}</h1>,
-    h2: ({ children, ...props }) => <h2 {...props}>{decorate(children)}</h2>,
-    h3: ({ children, ...props }) => <h3 {...props}>{decorate(children)}</h3>,
-    h4: ({ children, ...props }) => <h4 {...props}>{decorate(children)}</h4>,
+    table: ScrollableTable,
+    section: AnswerSections,
+    p: tagged('p'),
+    li: tagged('li'),
+    td: tagged('td'),
+    th: tagged('th'),
+    blockquote: tagged('blockquote'),
+    h1: tagged('h1'),
+    h2: tagged('h2'),
+    h3: tagged('h3'),
+    h4: tagged('h4'),
   };
 }
 
@@ -55,36 +68,52 @@ interface ChatMessageProps {
   message: ChatMessageType;
   isStreaming: boolean;
   mode?: ChatMode;
+  statusBar?: React.ReactNode;
   onEdit?: (msgId: string) => void;
+  onContinue?: (assistantMsgId: string) => void;
+  onAudit?: (messageId: string) => void;
+  auditing?: boolean;
   /** 重新生成该条助手回复（会截断其后内容并以对应用户消息重发） */
   onRegenerate?: (assistantMsgId: string) => void;
 }
 
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+function CopyButton({ message }: { message: ChatMessageType }) {
+  const [label, setLabel] = useState('复制');
+  const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(reset.current), []);
 
   const handleCopy = useCallback(async () => {
+    const text = buildMessageCopyText(message);
+    let success = false;
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      success = true;
     } catch {
+      const previous = document.activeElement;
       const ta = document.createElement('textarea');
       ta.value = text;
+      ta.readOnly = true;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      try {
+        ta.select();
+        success = document.execCommand('copy');
+      } catch {
+        success = false;
+      } finally {
+        ta.remove();
+        if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+      }
     }
-  }, [text]);
+    setLabel(success ? '已复制' : '复制失败');
+    clearTimeout(reset.current);
+    reset.current = setTimeout(() => setLabel('复制'), 2500);
+  }, [message]);
 
   return (
-    <button onClick={handleCopy} className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-600 dark:hover:text-slate-300" title={copied ? '已复制' : '复制文本'}>
-      {copied ? (
+    <button type="button" onClick={handleCopy} className="message-action" title="复制文本">
+      {label === '已复制' ? (
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5 text-green-500">
           <path fillRule="evenodd" d="M12.416 3.376a.75.75 0 0 1 .208 1.04l-5 7.5a.75.75 0 0 1-1.154.114l-3-3a.75.75 0 0 1 1.06-1.06l2.353 2.353 4.493-6.74a.75.75 0 0 1 1.04-.207Z" clipRule="evenodd" />
         </svg>
@@ -94,42 +123,44 @@ function CopyButton({ text }: { text: string }) {
           <path d="M3.5 5.5A1.5 1.5 0 0 1 5 4h3.379a1.5 1.5 0 0 1 1.06.44l2.122 2.12a1.5 1.5 0 0 1 .439 1.061V12.5A1.5 1.5 0 0 1 10.5 14H5a1.5 1.5 0 0 1-1.5-1.5v-7Z" />
         </svg>
       )}
+      <span aria-live="polite">{label}</span>
     </button>
   );
 }
 
-function ExportPDFButton({ content, citations }: { content: string; citations?: Citation[] }) {
+function ExportPDFButton({ message }: { message: ChatMessageType }) {
   const handleExport = useCallback(() => {
-    openMessagePrintView({ content, citations });
-  }, [content, citations]);
+    openMessagePrintView(message);
+  }, [message]);
 
   return (
-    <button onClick={handleExport} className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-600 dark:hover:text-slate-300" title="导出 PDF">
+    <button type="button" onClick={handleExport} className="message-action" title="导出 PDF">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5">
         <path d="M8.75 2.75a.75.75 0 0 0-1.5 0v5.69L5.03 6.22a.75.75 0 0 0-1.06 1.06l3.5 3.5a.75.75 0 0 0 1.06 0l3.5-3.5a.75.75 0 0 0-1.06-1.06L8.75 8.44V2.75Z" />
         <path d="M3.5 9.75a.75.75 0 0 0-1.5 0v1.5A2.75 2.75 0 0 0 4.75 14h6.5A2.75 2.75 0 0 0 14 11.25v-1.5a.75.75 0 0 0-1.5 0v1.5c0 .69-.56 1.25-1.25 1.25h-6.5c-.69 0-1.25-.56-1.25-1.25v-1.5Z" />
       </svg>
+      导出 PDF
     </button>
   );
 }
 
-function CitationItem({ citation, refNumber }: { citation: Citation; refNumber: number }) {
+function CitationItem({ citation, refNumber }: { citation: Citation; refNumber?: number }) {
   const isPubMed = citation.source === 'pubmed';
   const isMetaso = citation.source === 'metaso';
   const isDeepseek = citation.source === 'deepseek';
 
   return (
-    <li className="flex items-start gap-2 text-xs text-slate-500 dark:text-slate-400">
-      <span className="mt-px shrink-0 text-slate-400 dark:text-slate-500">[{refNumber}]</span>
+    <li className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-300">
+      {refNumber && <span className="mt-px shrink-0 text-slate-600 dark:text-slate-400">[{refNumber}]</span>}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 flex-wrap">
           {isPubMed && (
-            <span className="inline-flex shrink-0 items-center rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-900/50 dark:text-blue-300">
+            <span className="inline-flex shrink-0 items-center rounded bg-blue-100 px-1.5 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/50 dark:text-blue-300">
               PubMed
             </span>
           )}
           {isMetaso && (
-            <span className="inline-flex shrink-0 items-center rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:bg-purple-900/50 dark:text-purple-300">
+            <span className="inline-flex shrink-0 items-center rounded bg-purple-100 px-1.5 py-0.5 text-xs font-semibold text-purple-700 dark:bg-purple-900/50 dark:text-purple-300">
               {citation.metasoScope === 'document'
                 ? '秘塔文库'
                 : citation.metasoScope === 'image'
@@ -140,7 +171,7 @@ function CitationItem({ citation, refNumber }: { citation: Citation; refNumber: 
             </span>
           )}
           {isDeepseek && (
-            <span className="inline-flex shrink-0 items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300">
+            <span className="inline-flex shrink-0 items-center rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300">
               DeepSeek联网
             </span>
           )}
@@ -150,26 +181,47 @@ function CitationItem({ citation, refNumber }: { citation: Citation; refNumber: 
             rel="noopener noreferrer"
             className="underline decoration-slate-300 hover:text-blue-600 hover:decoration-blue-400 dark:decoration-slate-600 dark:hover:text-blue-400 break-all"
           >
-            {citation.title}
+            {citation.pdfTitle || citation.title}
           </a>
         </div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-slate-400 dark:text-slate-500">
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-600 dark:text-slate-400">
+          {refNumber && <span>{citationProvenance(citation)}</span>}
           {citation.authors && citation.authors.length > 0 && (
-            <span>{citation.authors.slice(0, 3).join(', ')}{citation.authors.length > 3 ? ' et al.' : ''}</span>
+            <span>{citationAuthors(citation, 3)}</span>
           )}
           {citation.journal && <span>{citation.journal}</span>}
-          {citation.date && <span>{citation.date}</span>}
-          {citation.pmid && <span>PMID: {citation.pmid}</span>}
+          {citation.date && <span>{citationDate(citation)}</span>}
+          {citation.pmid && <span>PMID {citation.pmid}</span>}
+          {citation.doi && <span className="break-all">DOI {citation.doi}</span>}
+          {citation.publicationTypes?.length ? <span>{citation.publicationTypes.join(' · ')}</span> : null}
         </div>
+        {refNumber && (citation.abstract || (!citation.excerptOmitted && citation.snippet) ? (
+          <details className="mt-1">
+            <summary className="min-h-11 cursor-pointer py-2 text-blue-700 dark:text-blue-300">
+              {citation.abstract ? '查看摘要' : '查看检索摘录'}
+            </summary>
+            {!citation.abstract && (
+              <p className="text-xs text-amber-900 dark:text-amber-200">检索摘录可能有识别错误，请以原文为准。</p>
+            )}
+            <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed">{citation.abstract || citation.snippet}</p>
+          </details>
+        ) : citation.pdfUrl && (citation.pdfStatus === 'read' || citation.pdfStatus === 'partial')
+          ? <p className="mt-1 text-xs leading-relaxed">
+              {citation.excerptOmitted && '检索摘录未能在单页完整复现，已隐藏。'}
+              <a href={citation.pdfUrl} target="_blank" rel="noopener noreferrer"
+                className="inline-flex min-h-11 items-center text-blue-700 hover:underline dark:text-blue-300">打开 PDF 核对</a>
+            </p>
+          : <p className="mt-1">仅有题录，请打开原文核对。</p>)}
       </div>
     </li>
   );
 }
 
-function CitationsSection({ citations }: { citations: Citation[] }) {
+function CitationsSection({ citations, heading = '参考文献', offset = 0, media }: {
+  citations: Citation[]; heading?: string; offset?: number; media?: boolean;
+}) {
   const [open, setOpen] = useState(false);
 
-  // 消息里的 citations 在 onDone 已按引用收成连续 1..k
   const totalCount = citations.length;
   const deepseekN = citations.filter((c) => c.source === 'deepseek').length;
   const pubmedN = citations.filter((c) => c.source === 'pubmed').length;
@@ -184,21 +236,23 @@ function CitationsSection({ citations }: { citations: Citation[] }) {
   return (
     <div className="mt-2 border-t border-slate-200 pt-2 dark:border-slate-700">
       <button
+        type="button"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-500 dark:text-slate-500 dark:hover:text-slate-400"
+        className="flex min-h-11 flex-wrap items-center gap-x-1 gap-y-0.5 rounded-lg text-left text-sm font-medium text-slate-600 hover:text-blue-700 dark:text-slate-300 dark:hover:text-blue-300"
       >
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : ''}`}>
           <path d="M6.22 4.22a.75.75 0 0 1 1.06 0l3.25 3.25a.75.75 0 0 1 0 1.06l-3.25 3.25a.75.75 0 0 1-1.06-1.06L8.94 8 6.22 5.28a.75.75 0 0 1 0-1.06Z" />
         </svg>
-        参考文献 ({totalCount})
+        {heading} ({totalCount})
         {parts.length > 0 && (
-          <span className="ml-1 text-[10px] text-slate-300 dark:text-slate-600">{parts.join(' · ')}</span>
+          <span className="ml-1 text-xs font-normal text-slate-600 dark:text-slate-400">{parts.join(' · ')}</span>
         )}
       </button>
       {open && (
         <ul className="mt-2 space-y-2">
           {citations.map((c, idx) => (
-            <CitationItem key={`${c.link || c.title}-${idx + 1}`} citation={c} refNumber={idx + 1} />
+            <CitationItem key={`${c.link || c.title}-${idx + 1}`} citation={c} refNumber={media ? undefined : offset + idx + 1} />
           ))}
         </ul>
       )}
@@ -206,10 +260,13 @@ function CitationsSection({ citations }: { citations: Citation[] }) {
   );
 }
 
-export default function ChatMessage({ message, isStreaming, mode, onEdit, onRegenerate }: ChatMessageProps) {
+export default function ChatMessage({ message: rawMessage, isStreaming, mode, statusBar, onEdit, onRegenerate, onContinue, auditing, onAudit }: ChatMessageProps) {
+  const message = useMemo(() => prepareFactCheckView(rawMessage), [rawMessage]);
   const [reasoningOpen, setReasoningOpen] = useState(false);
   const [sourcePreview, setSourcePreview] = useState<SourcePreviewState | null>(null);
   const isUser = message.role === 'user';
+  const reviewDetails = useRef<HTMLDetailsElement>(null);
+  const reviewCount = message.factCheck?.issues?.length ?? 0;
 
   const aligned = useMemo(
     () => ({ content: message.content, citations: message.citations }),
@@ -218,11 +275,11 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
 
   const mediaCitations = useMemo(() => {
     const fromMsg = message.mediaCitations || [];
-    const fromCites = pickMediaCitations(message.citations) as Citation[];
+    const fromCites = pickMediaCitations(message.citations);
     const seen = new Set<string>();
     const out: Citation[] = [];
     for (const c of [...fromMsg, ...fromCites]) {
-      const key = (c.link || '').toLowerCase();
+      const key = c.link?.trim();
       if (!key || seen.has(key)) continue;
       seen.add(key);
       out.push(c);
@@ -230,10 +287,8 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
     return out;
   }, [message.citations, message.mediaCitations]);
 
-  const orphanIssues = useMemo(() => {
-    if (!message.factCheck?.issues?.length) return [] as FactCheckIssue[];
-    return unmatchedFactCheckIssues(message.content || '', message.factCheck.issues);
-  }, [message.content, message.factCheck]);
+  const reviewPool = useMemo(() => [...(message.citations || []), ...(message.reviewCitations || [])],
+    [message.citations, message.reviewCitations]);
 
   const onSourceClick = useCallback<SourceMarkerClickHandler>(
     (info) => {
@@ -256,11 +311,11 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
           kind: 'expert',
           full: quote,
           label: '待核对',
-          refIndices: [],
+          refIndices: extractCitedRefIndices([quote, issue?.what, issue?.action].join(' ')),
           sourceText: '复核划线',
-          contextHint: quote,
+          contextHint: issue ? issue.quote : quote,
         },
-        citations: aligned.citations || [],
+        citations: reviewPool,
         factCheckIssue: issue || {
           quote,
           what: '该片段经复核标记为待核对',
@@ -269,26 +324,31 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
         mediaCitations,
       });
     },
-    [aligned.citations, mediaCitations]
+    [reviewPool, mediaCitations]
   );
 
   const markdownComponents = useMemo(
     () =>
       buildMarkdownComponents(
-        isUser ? undefined : onSourceClick,
+        isUser || message.generation === 'streaming' ? undefined : onSourceClick,
         isUser ? undefined : onFactCheckClick,
-        isUser ? undefined : message.factCheck?.issues
+        isUser ? undefined : message.factCheck?.issues,
+        isUser ? undefined : message.evidenceChecks || []
       ),
-    [isUser, onSourceClick, onFactCheckClick, message.factCheck?.issues]
+    [isUser, onSourceClick, onFactCheckClick, message.factCheck?.issues, message.generation, message.evidenceChecks]
   );
+  const conflicts = useMemo(() => summarizeEvidence(message.evidenceChecks || []).conflicts, [message.evidenceChecks]);
+  const warnings = retrievalNotices(message.retrievalWarnings).filter(text => !statusBar || !isPageReadNotice(text));
 
   return (
-    <div className={`group flex items-end gap-1.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
+    <div className={`flex min-w-0 items-end gap-1.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
       {/* Edit button for user messages */}
       {isUser && onEdit && !isStreaming && (
         <button
+          type="button"
+          aria-label="编辑重发"
           onClick={() => onEdit(message.id)}
-          className="mb-1 rounded p-1.5 text-slate-300 opacity-100 transition-all hover:bg-slate-100 hover:text-slate-500 sm:opacity-0 sm:group-hover:opacity-100 dark:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-400"
+          className="message-action h-11 w-11 shrink-0"
           title="编辑重发"
         >
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5">
@@ -297,18 +357,19 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
           </svg>
         </button>
       )}
-      <div className={`relative max-w-[92%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed sm:max-w-[85%] sm:px-4 sm:py-3 ${isUser ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200'}`}>
+      <div className={`relative min-w-0 text-[15px] leading-relaxed sm:text-base ${isUser ? 'message-user max-w-[88%] rounded-2xl bg-blue-600 px-3.5 py-2.5 text-white sm:max-w-[85%] sm:px-4 sm:py-3' : 'message-answer w-full text-slate-800 dark:text-slate-100'}`}>
+        {!isUser && statusBar}
         {/* Reasoning section */}
         {!isUser && message.reasoning && (
           <div className="mb-2">
-            <button onClick={() => setReasoningOpen((v) => !v)} className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-500 dark:text-slate-500 dark:hover:text-slate-400">
+            <button type="button" aria-expanded={reasoningOpen} onClick={() => setReasoningOpen((v) => !v)} className="flex min-h-11 flex-wrap items-center gap-x-1 gap-y-0.5 rounded-lg text-left text-sm font-medium text-slate-600 hover:text-blue-700 dark:text-slate-300 dark:hover:text-blue-300">
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className={`h-3 w-3 transition-transform ${reasoningOpen ? 'rotate-90' : ''}`}>
                 <path d="M6.22 4.22a.75.75 0 0 1 1.06 0l3.25 3.25a.75.75 0 0 1 0 1.06l-3.25 3.25a.75.75 0 0 1-1.06-1.06L8.94 8 6.22 5.28a.75.75 0 0 1 0-1.06Z" />
               </svg>
               思考过程
             </button>
             {reasoningOpen && (
-              <div className="mt-1 border-l-2 border-slate-300 pl-3 text-xs italic text-slate-400 whitespace-pre-wrap dark:border-slate-600 dark:text-slate-500">
+              <div className="mt-1 border-l-2 border-slate-300 pl-3 text-sm text-slate-600 whitespace-pre-wrap dark:border-slate-600 dark:text-slate-300">
                 {message.reasoning}
               </div>
             )}
@@ -332,9 +393,27 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
         )}
 
         {/* Message content */}
+        {!isUser && !isStreaming && !message.generation && reviewCount > 0 && (
+          <div className="mb-3 flex flex-wrap items-center gap-x-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+            <span className="min-w-0 flex-[1_1_20rem]">{draftReviewNotice(reviewCount)}</span>
+            <button type="button" className="min-h-11 font-medium underline underline-offset-4" onClick={() => {
+              const details = reviewDetails.current;
+              if (!details) return;
+              details.open = true;
+              details.querySelector('summary')?.focus({ preventScroll: true });
+              details.scrollIntoView({ block: 'start' });
+            }}>查看复核意见</button>
+          </div>
+        )}
+        {!isUser && conflicts > 0 && (
+          <p role="status" className="mb-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
+            有 {conflicts} 处引用与所引资料冲突。请先查看冲突标记并核对原文，勿直接采纳相关结论。
+          </p>
+        )}
         <div className="chat-markdown">
           <ReactMarkdown
             remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+            rehypePlugins={!isUser && !isStreaming && !message.generation ? [sectionizeAnswer] : []}
             components={markdownComponents}
           >
             {normalizeMarkdownEmphasis(
@@ -344,7 +423,7 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
                 mode === 'consultation' &&
                 aligned.content &&
                 !aligned.content.includes('**错误**') &&
-                !aligned.content.includes('免责声明')
+                !/(?:免责声明|仅供临床参考[，,、\s]*不构成诊疗建议)/.test(aligned.content)
                   ? CONSULTATION_DISCLAIMER
                   : '')
             )}
@@ -356,63 +435,77 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
           <span className="inline-block h-4 w-1 animate-pulse bg-slate-400 align-middle dark:bg-slate-500" />
         )}
 
-        {/* 复核：优先点正文划线 / 徽章；未能划上线的问题保留可点条目 */}
+        {!isUser && !isStreaming && message.generation && (
+          <div role="status" className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100">
+            <p>{message.generationError || '生成中断'} · 回答未完成</p>
+            <div className="mt-1 flex gap-4 font-medium">
+              {onContinue && message.content.trim() && (
+                <button type="button" className="min-h-11 underline" onClick={() => onContinue(message.id)}>继续生成</button>
+              )}
+              {onRegenerate && (
+                <button type="button" className="min-h-11 underline" onClick={() => onRegenerate(message.id)}>重新生成</button>
+              )}
+            </div>
+          </div>
+        )}
+        {!isUser && warnings.length > 0 && (
+          <div className="mt-2 space-y-1 text-xs text-amber-800 dark:text-amber-300" role="status">
+            {warnings.map((warning) => <p key={warning}>{warning}</p>)}
+          </div>
+        )}
+        {!isUser && !isStreaming && !message.generation && (
+          <EvidenceReview message={message} onOpen={onSourceClick} auditing={auditing} onAudit={onAudit} />
+        )}
         {!isUser && !isStreaming && message.factCheck && (
-          <div
-            className={`mt-2 text-[11px] ${
-              message.factCheck.status === 'revised'
-                ? 'text-amber-700 dark:text-amber-300'
-                : 'text-emerald-700 dark:text-emerald-300'
-            }`}
-          >
-            {message.factCheck.status === 'revised' ? (
-              <>
-                <p>已复核 · 正文划线由本地关键句/数字定位（未改写原文）；点击划线或「证据不足」查看说明</p>
-                {orphanIssues.length > 0 && (
-                  <ul className="mt-1.5 space-y-1">
-                    {orphanIssues.slice(0, 6).map((issue, i) => (
-                      <li key={i}>
-                        <button
-                          type="button"
-                          className="w-full rounded-md border border-amber-200/80 bg-amber-50/80 px-2 py-1.5 text-left text-[11px] text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100 dark:hover:bg-amber-950/70"
-                          onClick={() =>
-                            onFactCheckClick(issue.quote || issue.what, issue)
-                          }
-                        >
-                          <span className="font-medium">{issue.what}</span>
-                          {issue.action && (
-                            <span className="mt-0.5 block opacity-80">建议：{issue.action}</span>
-                          )}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            ) : (
-              <p>已复核 · 数字与引用未见明显无据项</p>
+          <div className={message.factCheck.status === 'ok' && !message.factCheck.note
+            ? 'mt-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+            : 'mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'}>
+            <p>{message.factCheck.status === 'incomplete' ? '复核未完成'
+              : message.factCheck.status === 'revised' ? '复核发现待核对项，正文保留原稿'
+              : aligned.citations?.length ? '正文复核未另列问题，引用仍需人工核对。'
+              : '模型复核未报告问题，仍需人工核对'}</p>
+            {message.factCheck.note && <p className="mt-1">{message.factCheck.note}</p>}
+            {message.factCheck.issues?.length > 0 && (
+              <details ref={reviewDetails} className="mt-1.5 scroll-mt-4">
+                <summary className="min-h-11 cursor-pointer py-3">查看全部 {message.factCheck.issues.length} 条复核意见</summary>
+                <ul className="mt-1.5 space-y-1">
+                  {message.factCheck.issues.map((issue, i) => (
+                    <li key={i}>
+                      <button type="button"
+                        className="min-h-11 w-full rounded-md border border-amber-200/80 bg-amber-50/80 px-2 py-1.5 text-left hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40"
+                        onClick={() => onFactCheckClick(issue.quote || '', issue)}>
+                        {issue.quote && <span className="mb-1.5 block border-l-2 border-amber-300 pl-2 text-slate-700 dark:text-slate-200">{issue.quote}</span>}
+                        <span className="block font-medium">{issue.what}</span>
+                        <span className="mt-0.5 block">{issue.action}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             )}
           </div>
         )}
 
-        {/* Citations — 仅正文实际引用 */}
-        {!isUser && aligned.citations && aligned.citations.length > 0 && (
-          <CitationsSection citations={aligned.citations} />
+        {!isUser && aligned.citations && (
+          <CitationsSection citations={aligned.citations} heading={message.generation ? '候选文献（编号待整理）' : '参考文献'} />
+        )}
+        {!isUser && message.reviewCitations && (
+          <CitationsSection citations={message.reviewCitations} offset={aligned.citations?.length || 0} heading="复核补检文献" />
+        )}
+        {!isUser && mediaCitations.length > 0 && (
+          <CitationsSection citations={mediaCitations} heading="相关图片与视频" media />
         )}
 
         {/* Action buttons */}
         {!isUser && !isStreaming && aligned.content && (
-          <div className="mt-1.5 flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
-            <CopyButton text={stripFactCheckMarks(aligned.content)} />
-            <ExportPDFButton
-              content={stripFactCheckMarks(aligned.content)}
-              citations={aligned.citations}
-            />
-            {onRegenerate && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-1">
+            <CopyButton message={message} />
+            <ExportPDFButton message={message} />
+            {onRegenerate && !message.generation && (
               <button
                 type="button"
                 onClick={() => onRegenerate(message.id)}
-                className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-600 dark:hover:text-slate-300"
+                className="message-action"
                 title="重新生成"
               >
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5">
@@ -422,14 +515,19 @@ export default function ChatMessage({ message, isStreaming, mode, onEdit, onRege
                     clipRule="evenodd"
                   />
                 </svg>
+                重新生成
               </button>
             )}
           </div>
         )}
       </div>
 
-      {!isUser && (
-        <SourcePreviewModal preview={sourcePreview} onClose={() => setSourcePreview(null)} />
+      {!isUser && sourcePreview && (
+        <SourcePreviewModal preview={{
+          ...sourcePreview,
+          citations: sourcePreview.factCheckIssue ? reviewPool : aligned.citations || [],
+          evidenceChecks: message.evidenceChecks,
+        }} onClose={() => setSourcePreview(null)} />
       )}
     </div>
   );

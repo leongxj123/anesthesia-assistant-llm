@@ -1,5 +1,6 @@
 import { Citation, SourceWeights } from './types';
 import { dedupeCitationsByUrl, isJunkCitation } from './citation-quality';
+import { isWithdrawal, publicationPriority } from './citation-provenance';
 import {
   DEFAULT_SOURCE_WEIGHTS,
   SOURCE_WEIGHT_TIE_EPS,
@@ -7,11 +8,14 @@ import {
   sourceWeightOf,
 } from './source-weights';
 
+const PONV_TERMS = ['术后恶心呕吐', '术后恶心和呕吐', 'PONV', 'postoperative nausea and vomiting'];
+
 /**
  * Medical term mapping: Chinese terms → related Chinese & English keywords
  * Used for both relevance scoring and PubMed query construction
  */
 const MEDICAL_TERM_MAP: Record<string, string[]> = {
+  ...Object.fromEntries(PONV_TERMS.map((term) => [term, PONV_TERMS])),
   '高血压': ['高血压', '血压', 'hypertension', 'blood pressure'],
   '糖尿病': ['糖尿病', '血糖', '胰岛素', 'diabetes', 'insulin', 'glucose'],
   '冠心病': ['冠心病', '冠脉', '心肌梗', '支架', 'coronary', 'CAD', 'stent'],
@@ -62,6 +66,7 @@ const MEDICAL_TERM_MAP: Record<string, string[]> = {
   '术后': ['术后', 'postoperative', 'PPC', 'pulmonary complication'],
   '气管插管': ['气管插管', '插管', 'intubation', 'airway'],
   '镇痛': ['镇痛', 'analgesia', 'pain management'],
+  '死亡率': ['死亡率', 'mortality'],
   '单肺通气': ['单肺通气', 'OLV', 'one-lung'],
   '肺功能': ['肺功能', 'FEV1', 'FVC', 'DLCO', 'spirometry', 'pulmonary function'],
 };
@@ -91,25 +96,46 @@ const GENERIC_TERMS = new Set(
   ].map((t) => t.toLowerCase())
 );
 
+const COMMON_WORDS = new Set([
+  'and', 'the', 'with', 'from', 'for', 'not', 'into', 'how', 'what', 'can', 'are', 'was',
+  'may', 'risk', 'review', 'patients', 'patient', 'management', 'guidelines', 'guideline',
+  'mesh', 'tiab', 'title', 'abstract', 'terms', 'all', 'fields', 'which', 'this', 'that',
+  '患者', '指南', '文献', '综述', '共识', '风险', '评估', '建议', '需要', '治疗', '请问', '如何',
+]);
+
 export function extractQueryTerms(userInput: string): string[] {
-  const terms: string[] = [];
+  const terms = new Set<string>();
   const inputLower = userInput.toLowerCase();
 
   for (const [key, relatedTerms] of Object.entries(MEDICAL_TERM_MAP)) {
-    if (inputLower.includes(key.toLowerCase()) || userInput.includes(key)) {
-      terms.push(...relatedTerms);
+    if (inputLower.includes(key.toLowerCase())) {
+      for (const term of relatedTerms) terms.add(term.toLowerCase());
     }
   }
 
-  const chineseSegments = userInput.match(/[\u4e00-\u9fa5]{2,}/g) || [];
-  terms.push(...chineseSegments);
+  // 英文检索词与缩写也参与筛选，避免仅英文提问的候选文献被整批清空。
+  const tokens = userInput.match(/[\u4e00-\u9fa5]{2,}|[A-Za-z][A-Za-z0-9-]+/g) || [];
+  for (const raw of tokens) {
+    const term = raw.toLowerCase();
+    if (COMMON_WORDS.has(term) || /^[a-z]{2}$/.test(raw)) continue;
+    terms.add(term);
+  }
+  return [...terms];
+}
 
-  return [...new Set(terms)];
+export function containsSearchTerm(text: string, term: string): boolean {
+  if (!text.includes(term)) return false;
+  // AF、PE、INR 等不能命中 safety、perioperative、inquiry 中的子串。
+  if (/^[a-z0-9]{2,4}$/.test(term)) {
+    return new RegExp('\\b' + term + '\\b').test(text);
+  }
+  return true;
 }
 
 /** 主题错配硬拒绝：查询未涉及该领域时丢弃 */
 function isHardTopicMismatch(citation: Citation, userInput: string): boolean {
-  const blob = `${citation.title || ''} ${citation.snippet || ''} ${citation.journal || ''}`.toLowerCase();
+  // 仅标题中的明确错配才能硬拒绝。摘要包含对照组或排除条件时不应误删。
+  const blob = citation.title.toLowerCase();
   const q = userInput.toLowerCase();
 
   const checks: Array<{ inCite: RegExp; inQuery: RegExp }> = [
@@ -119,20 +145,20 @@ function isHardTopicMismatch(citation: Citation, userInput: string): boolean {
       inQuery: /整形|重建外科|plastic/,
     },
     {
-      inCite: /antiplatelet|anticoagulan|\bDAPT\b|抗血小板|抗凝治疗|抗栓/,
-      inQuery: /抗血小板|抗凝|抗栓|双抗|阿司匹林|氯吡格雷|华法林|支架|DAPT|anticoag|antiplatelet|房颤/,
+      inCite: /antiplatelet|anticoagulan|\bdapt\b|抗血小板|抗凝治疗|抗栓/,
+      inQuery: /抗血小板|抗凝|抗栓|双抗|阿司匹林|氯吡格雷|华法林|支架|dapt|anticoag|antiplatelet|warfarin|aspirin|clopidogrel|\bdoac\b|atrial fibrillation|房颤/,
     },
     {
-      inCite: /obstructive sleep apnea|\bOSA\b|睡眠呼吸暂停/,
-      inQuery: /睡眠呼吸|OSA|打鼾|气道/,
+      inCite: /obstructive sleep apnea|\bosa\b|睡眠呼吸暂停/,
+      inQuery: /睡眠呼吸|\bosa\b|sleep apn(?:o)?ea|打鼾|气道/,
     },
     {
       inCite: /vascular surgery|血管外科|endovaskulären gefäßeingriffen/,
       inQuery: /血管外科|动脉瘤|搭桥|vascular|血管腔内/,
     },
     {
-      inCite: /interventional pain|介入疼痛|ASIPP/,
-      inQuery: /疼痛介入|神经阻滞|ASIPP|疼痛科/,
+      inCite: /interventional pain|介入疼痛|asipp/,
+      inQuery: /疼痛介入|神经阻滞|asipp|疼痛科/,
     },
     {
       inCite: /病历书写|文书规范|书写规范|日间手术病历|documentation.*(format|writing)|病历.*专家共识/,
@@ -148,35 +174,32 @@ function isHardTopicMismatch(citation: Citation, userInput: string): boolean {
 
 function scoreCitation(citation: Citation, queryTerms: string[]): number {
   const titleLower = (citation.title || '').toLowerCase();
-  const journalLower = (citation.journal || '').toLowerCase();
-  const snippetLower = (citation.snippet || '').toLowerCase();
-  const combined = `${titleLower} ${journalLower} ${snippetLower}`;
+  const snippetLower = (citation.abstract || citation.snippet || '').toLowerCase();
+  const combined = titleLower + ' ' + snippetLower;
 
   let score = 0;
   let specificHits = 0;
 
   for (const term of queryTerms) {
     const termLower = term.toLowerCase();
-    if (!combined.includes(termLower)) continue;
+    if (!containsSearchTerm(combined, termLower)) continue;
     if (GENERIC_TERMS.has(termLower)) {
       score += 0.35;
     } else {
-      score += Math.max(1.2, term.length / 2);
+      score += Math.min(5, Math.max(1.5, term.length / 2));
       specificHits += 1;
     }
   }
 
-  // 麻醉/围术期加分仅作辅，不能单独救命
+  if (specificHits === 0) return 0;
   if (
-    /麻醉|anesthesia|anaesthesia|perioperative|围术期|肺保护|one-lung|olv|ppc/.test(combined)
+    /麻醉|anesthesia|anaesthesia|perioperative|围术期|肺保护|one-lung|\bolv\b|\bppc\b/.test(combined)
   ) {
-    score += specificHits > 0 ? 1.5 : 0.4;
+    score += 1.5;
   }
 
-  // 标题过短且无具体命中 → 降权
-  if ((citation.title || '').length < 12 && specificHits === 0) {
-    score *= 0.5;
-  }
+  // 只有主题命中后才比较资料完整性，避免单靠类型、期刊名或年份入选。
+  if (citation.abstract?.trim()) score += 0.8;
 
   return score;
 }
@@ -201,17 +224,18 @@ export function filterRelevantCitations(
   }
 
   const scored = cleaned
-    .filter((c) => !isHardTopicMismatch(c, userInput))
+    .filter((c) => !isWithdrawal(c) && !isHardTopicMismatch(c, userInput))
     .map((c) => ({
       citation: c,
       score: scoreCitation(c, queryTerms),
+      priority: publicationPriority(c),
       weight: sourceWeightOf(c.source, weights),
     }));
 
   // 至少要有一定特异命中；纯泛化词命中会被挡掉
   const relevant = scored.filter((s) => s.score >= 1.5);
   relevant.sort((a, b) => {
-    const diff = b.score - a.score;
+    const diff = b.score + b.priority - (a.score + a.priority);
     if (Math.abs(diff) > SOURCE_WEIGHT_TIE_EPS) return diff;
     return b.weight - a.weight;
   });

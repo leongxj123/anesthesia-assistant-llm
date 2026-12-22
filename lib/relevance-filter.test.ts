@@ -7,6 +7,22 @@ const caseText =
   '患者女72岁拟行右上肺叶切除 COPD 肺功能 FEV1 DLCO 低，请给出麻醉会诊意见';
 
 describe('filterRelevantCitations', () => {
+  it('supports English-only searches, record IDs, and terms only found in the abstract', () => {
+    const result = filterRelevantCitations([
+      { title: 'Comparison of two methods', link: 'https://ex.com/article?id=1', abstract: 'The study examined lobectomy.' },
+      { title: 'Case series on lobectomy', link: 'https://ex.com/article?id=2' },
+      { title: 'Comparison of two groups', link: 'https://ex.com/article?id=3', journal: 'Lobectomy' },
+    ], 'lobectomy review');
+    assert.equal(result.length, 2);
+    assert.match(result[0].link, /id=1/);
+  });
+
+  it('does not match short abbreviations buried within unrelated words', () => {
+    const rows = [{ title: 'Perioperative anesthesia safety', link: 'https://ex.com/test' }];
+    assert.deepEqual(filterRelevantCitations(rows, '房颤 AF'), []);
+    assert.deepEqual(filterRelevantCitations(rows, '肺栓塞 PE'), []);
+  });
+
   it('keeps lung/COPD related and drops antiplatelet when unrelated', () => {
     const citations: Citation[] = [
       {

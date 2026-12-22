@@ -6,6 +6,8 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
+import { isMediaCitation } from './citation-quality';
+import type { Citation } from './types';
 import { splitFactCheckMarks, type FactCheckIssue } from './reply-fact-check';
 
 export type FactCheckMarkClickHandler = (quote: string, issue?: FactCheckIssue) => void;
@@ -18,12 +20,9 @@ export interface DecorateFactCheckOptions {
 
 function findIssueForQuote(quote: string, issues?: FactCheckIssue[]): FactCheckIssue | undefined {
   if (!issues?.length || !quote) return undefined;
-  const exact = issues.find((i) => (i.quote || '').trim() === quote);
-  if (exact) return exact;
-  return issues.find((i) => {
-    const q = (i.quote || '').trim();
-    return q.length >= 4 && (quote.includes(q) || q.includes(quote));
-  });
+  const normalize = (text: string) => text.replace(/～/g, '~').replace(/\s+/g, '');
+  const key = normalize(quote);
+  return issues.find(i => normalize(i.anchor || i.quote || '') === key);
 }
 
 function decorateString(
@@ -60,7 +59,7 @@ function decorateString(
             ? (e: MouseEvent) => {
                 e.preventDefault();
                 e.stopPropagation();
-                onClick(p.text, issue);
+                onClick(issue?.quote || p.text, issue);
               }
             : undefined,
         },
@@ -96,15 +95,15 @@ export function decorateFactCheckMarkNodes(
   }
   if (isValidElement(children)) {
     const el = children as ReactElement<{ children?: ReactNode }>;
+    if (el.props.children == null || el.type === 'button' || el.type === 'a' || el.type === 'code') return children;
     return createElement(el.type, {
       ...el.props,
       key: el.key ?? keyPrefix,
-      children: decorateFactCheckMarkNodes(el.props.children, {
-        onClick,
-        issues,
-        keyPrefix: `${keyPrefix}-c`,
-      }),
-    });
+    }, decorateFactCheckMarkNodes(el.props.children, {
+      onClick,
+      issues,
+      keyPrefix: `${keyPrefix}-c`,
+    }));
   }
   return children;
 }
@@ -113,26 +112,7 @@ export function stripFactCheckMarks(text: string): string {
   return text.replace(/⟪([^⟫]+)⟫/g, '$1');
 }
 
-/** 本轮检索到的图片/视频（供证据不足预览旁路展示） */
-export function pickMediaCitations(citations: CitationLike[] | undefined): CitationLike[] {
-  if (!citations?.length) return [];
-  return citations.filter(
-    (c) => c.metasoScope === 'image' || c.metasoScope === 'video' || isLikelyMediaUrl(c.link)
-  );
-}
-
-type CitationLike = {
-  link?: string;
-  metasoScope?: string;
-  thumbnailUrl?: string;
-  title?: string;
-};
-
-function isLikelyMediaUrl(link?: string): boolean {
-  if (!link) return false;
-  return (
-    /\.(jpg|jpeg|png|gif|webp|bmp)(\?|$)/i.test(link) ||
-    /bilibili\.com\/video/i.test(link) ||
-    /youtube\.com|youtu\.be/i.test(link)
-  );
+/** 兼容旧记录中与文献一起存放的图片或视频。 */
+export function pickMediaCitations(citations: Citation[] | undefined): Citation[] {
+  return citations?.filter(isMediaCitation) || [];
 }
