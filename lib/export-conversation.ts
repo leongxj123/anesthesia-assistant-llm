@@ -116,6 +116,7 @@ function prepare(rawMessage: PrintableMessage) {
     const status = { streaming: '正在生成', interrupted: '生成中断', stopped: '已停止生成' };
     notices.push(`${status[message.generation]}，本条回复尚未完成。${message.generationError || ''}`);
   }
+  if (message.retrievalFallbackReason) notices.push('检索提示　规划服务暂时不可用，本轮已按医学主题检索。');
   for (const warning of retrievalNotices(message.retrievalWarnings)) notices.push('检索提示　' + clean(warning));
   for (const notice of message.evidenceNotices ?? []) notices.push(clean(notice));
   const evidence = (message.evidenceChecks || []).flatMap((check) => {

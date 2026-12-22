@@ -17,7 +17,7 @@ const modes: { key: ChatMode; label: string; shortLabel: string }[] = [
 
 export default function ModeToggle({ mode, onChange, compact, disabled }: ModeToggleProps) {
   return (
-    <div className="inline-flex rounded-full border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-600 dark:bg-slate-800">
+    <div className="mode-switch inline-flex rounded-full border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-600 dark:bg-slate-800">
       {modes.map(({ key, label, shortLabel }) => (
         <button
           key={key}
@@ -35,6 +35,11 @@ export default function ModeToggle({ mode, onChange, compact, disabled }: ModeTo
           aria-pressed={mode === key}
           title={label}
         >
+          <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d={key === 'consultation'
+              ? 'M8 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM12 11v7M8.5 14.5h7'
+              : 'M9 18l-5 3v-6a8 8 0 0 1-1-4C3 6 7 3 12 3s9 3 9 8-4 8-9 8q-2 0-3-1ZM8 11h.1m3.9 0h.1m3.9 0h.1'} />
+          </svg>
           {compact ? shortLabel : <><span className="sm:hidden">{shortLabel}</span><span className="hidden sm:inline">{label}</span></>}
         </button>
       ))}

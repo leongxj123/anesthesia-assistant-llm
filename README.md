@@ -26,7 +26,7 @@
 | 层级 | 技术 |
 |------|------|
 | 前端 | Next.js 16（App Router）、React 19、TypeScript、Tailwind CSS 4 |
-| AI 接入 | Next.js Route Handlers，聊天接口用 Node.js 流式传输，检索等接口使用 Edge |
+| AI 接入 | Next.js Route Handlers，聊天、检索规划、秘塔、图片识读和复核使用 Node.js，PubMed、网页检索及语音识别使用 Edge |
 | 检索 | DeepSeek Tool Calls（联网 Search/Fetch）+ 秘塔学术 + PubMed |
 | 多模态 | deepseek-flash Vision（病历图片）；语音识别（ASR） |
 | 领域知识 | `lib/skill-content.ts` 嵌入式麻醉会诊技能 |

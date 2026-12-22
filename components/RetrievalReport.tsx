@@ -5,10 +5,11 @@ import { getActiveProvider, getDeepSeekToolKey } from '@/lib/settings';
 import { normalizeMetasoScopes } from '@/lib/metaso-search';
 import { createTurnSearch } from '@/lib/search-client';
 import { runSearchAgent } from '@/lib/run-search-agent';
+import { SearchToolError } from '@/lib/agent-tools';
 import { buildAgentConversationContext, buildLiteratureFilterQuery, planningInput } from '@/lib/query-intent';
 import { filterRelevantCitations } from '@/lib/relevance-filter';
 import { splitEvidence } from '@/lib/message-state';
-import { isPageReadNotice, retrievalNotices, sourceReport } from '@/lib/source-report';
+import { retrievalFeedback, sourceReport } from '@/lib/source-report';
 import type { AppSettings, ChatMessage, LiteratureConfig, LiteratureSource, SourceReport } from '@/lib/types';
 
 const labels = { metaso: '秘塔', pubmed: 'PubMed', deepseek: 'DeepSeek' };
@@ -26,17 +27,16 @@ type Props = {
 
 export default function RetrievalReport({ reports, settings, config, messages, index, disabled, onUpdate }: Props) {
   const [running, setRunning] = useState<LiteratureSource>();
-  const [round, setRound] = useState(0);
+  const [progress, setProgress] = useState('');
   const [problem, setProblem] = useState('');
   const request = useRef<AbortController | null>(null);
-  const completed = reports.filter((r) => r.status === 'done').length;
   const incomplete = reports.some((r) => r.status === 'failed' || r.status === 'partial');
-  const invoked = reports.filter((r) => r.status !== 'unused').length;
   const count = reports.reduce((n, r) => n + r.count, 0);
-  const pageNotices = retrievalNotices(messages[index]?.retrievalWarnings).filter(isPageReadNotice);
-  const summary = !invoked ? '未调用来源'
-    : !incomplete ? completed + ' 个来源完成'
-    : reports.some((r) => r.status === 'done' || r.status === 'partial') ? '部分完成' : '未完成';
+  const message = messages[index];
+  const { hint, details, unavailable } = retrievalFeedback(message);
+  const summary = !count ? (incomplete || reports.every(r => r.status === 'unused') ? '检索未完成' : '未找到可用文献')
+    : message.retrievalFallbackReason ? '已按医学主题检索'
+    : incomplete ? '部分完成' : '已检索';
 
   useEffect(() => () => {
     request.current?.abort();
@@ -51,7 +51,7 @@ export default function RetrievalReport({ reports, settings, config, messages, i
     const signal = controller.signal;
     request.current = controller;
     setRunning(source);
-    setRound(0);
+    setProgress('正在准备');
     setProblem('');
     const provider = getActiveProvider(settings);
     const notices = new Set<string>();
@@ -68,29 +68,34 @@ export default function RetrievalReport({ reports, settings, config, messages, i
       const result = await runSearchAgent({
         userInput: input,
         conversationContext: [context, buildAgentConversationContext(prior, 2550)].filter(Boolean).join('\n\n'),
-        onSearch(n) { if (!signal.aborted) setRound(n); },
+        onReconnect() { if (!signal.aborted) setProgress('正在重新连接'); },
+        onSearch(n, _channels, fallback) {
+          if (!signal.aborted) setProgress(fallback ? '按医学主题检索' : `第 ${n} 轮`);
+        },
         sources: [source], provider, executor, maxRounds: 2, signal,
       });
       signal.throwIfAborted();
       const [report] = sourceReport([source], result.toolTrace, result.citations);
       if (report.status === 'failed' || report.status === 'unused') {
-        setProblem([...notices][0] || result.toolTrace.find((item) => !item.ok)?.summary || '未取得检索结果，请稍后重试。');
+        setProblem([...notices][0] || result.toolTrace.find((item) => !item.ok)?.summary ||
+          result.interruption || '未取得检索结果，请稍后重试。');
         return;
       }
       const relevant = filterRelevantCitations(splitEvidence(result.citations).papers,
         buildLiteratureFilterQuery(prior, [input, context].join('\n')), 8, config.sourceWeights);
       if (!relevant.length) {
-        setProblem('没有找到与本轮问题匹配的文献。可在提问中写明疾病或手术名称后重试。');
+        setProblem(result.interruption || '没有找到与本轮问题匹配的文献。可在提问中写明疾病或手术名称后重试。');
         return;
       }
       const followUp = {
         partial: report.status === 'partial' || !!result.interruption,
+        fallbackReason: result.fallbackReason,
         citations: relevant.map(({ title, link, date, journal, source }) =>
           ({ title, link, date, journal, source })),
       };
       onUpdate(reports.map((r) => r.source === source ? { ...r, followUp } : r));
-    } catch {
-      if (!signal.aborted) setProblem('补查未完成，请检查联网设置后重试。');
+    } catch (err) {
+      if (!signal.aborted) setProblem(err instanceof SearchToolError ? err.message : '补查未完成，请检查联网设置后重试。');
     } finally {
       if (request.current === controller || !request.current) {
         request.current = null;
@@ -100,18 +105,32 @@ export default function RetrievalReport({ reports, settings, config, messages, i
   }
 
   return (
-    <details className="mb-3 rounded-xl border border-slate-200 bg-slate-50/80 text-sm dark:border-slate-700 dark:bg-slate-800/60">
-      <summary className="cursor-pointer rounded-xl px-3 py-3 text-[13px] font-medium text-slate-700 dark:text-slate-200">
-        文献检索 · {running ? `正在补查${labels[running]}${round ? ' · 第 ' + round + ' 轮' : ''}` : summary}
-        <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">{count} 条候选</span>
-        {pageNotices.length > 0 && (
-          <span className="mt-1 block text-xs font-normal leading-5 text-amber-800 dark:text-amber-300">
-            部分网页未能读取正文，相关引用请核对原文。
+    <details className="group/retrieval mb-3 min-w-0 rounded-xl border border-slate-200 bg-white text-sm [overflow-wrap:anywhere] dark:border-slate-700 dark:bg-slate-900">
+      <summary className="cursor-pointer list-none rounded-xl px-3 py-2.5 hover:bg-slate-50 sm:px-4 dark:hover:bg-slate-800/60 [&::-webkit-details-marker]:hidden">
+        <span className="flex items-center gap-2.5">
+          <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-300">
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="size-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 6c-2-1.8-6-2.5-10-1v14c4-1.5 8-.8 10 1 2-1.8 6-2.5 10-1V5c-4-1.5-8-.8-10 1Zm0 0v14" />
+            </svg>
           </span>
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-0.5">
+            <span className="text-[13px] font-semibold text-slate-800 dark:text-slate-100">文献检索</span>
+            {count > 0 && <span className="whitespace-nowrap text-xs tabular-nums text-slate-500 dark:text-slate-400">{count} 条候选</span>}
+            <span className="basis-full text-xs leading-5 text-slate-600 sm:ml-auto sm:basis-auto dark:text-slate-300" role="status">
+              {running ? `正在补查${labels[running]} · ${progress}` : problem ? '补查未完成' : summary}
+            </span>
+          </span>
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"
+            className="size-4 shrink-0 text-slate-500 group-open/retrieval:rotate-180 dark:text-slate-400">
+            <path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+        {hint && (
+          <span className={`mt-2 block text-[13px] leading-5 text-amber-900 dark:text-amber-200 ${unavailable ? 'rounded-lg bg-amber-50 px-2.5 py-2 font-medium dark:bg-amber-950/50' : ''}`}>{hint}</span>
         )}
       </summary>
-      <div className="space-y-1 border-t border-slate-200 p-3 dark:border-slate-700">
-        {pageNotices.map(text => <p key={text} className="text-xs leading-5 text-amber-800 dark:text-amber-300">{text}</p>)}
+      <div className="space-y-1 border-t border-slate-200 px-3 pb-3 pt-1 sm:px-4 dark:border-slate-700">
+        {details.map(text => <p key={text} className="pt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">{text}</p>)}
         {reports.map(({ source, status, count, followUp }) => (
           <div key={source}>
             <div className="flex min-h-10 flex-wrap items-center gap-x-2 text-[13px]">
@@ -130,7 +149,8 @@ export default function RetrievalReport({ reports, settings, config, messages, i
             </div>
             {followUp && (
               <div className="mb-2 border-l-2 border-blue-300 pl-3 text-xs leading-6">
-                <p>补查{followUp.partial ? '部分完成' : '完成'} · {followUp.citations.length} 条，未用于原回答</p>
+                <p>{followUp.fallbackReason ? '按医学主题补查' : '补查'}{followUp.partial ? '部分完成' : '完成'} · {followUp.citations.length} 条，未用于原回答</p>
+                {followUp.fallbackReason && <p className="text-slate-500 dark:text-slate-400">{followUp.fallbackReason}</p>}
                 {followUp.citations.map((c) => /^https?:\/\//i.test(c.link) && (
                   <a key={c.link} href={c.link} rel="noopener noreferrer" target="_blank"
                     className="block py-1 text-blue-700 underline underline-offset-2 [overflow-wrap:anywhere] dark:text-blue-300">{c.title || c.link}</a>
@@ -140,7 +160,6 @@ export default function RetrievalReport({ reports, settings, config, messages, i
           </div>
         ))}
         <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">候选条目已去重。补查只检索所选来源，最多展示 8 条，不改写回答或引用。</p>
-        {running && <p role="status" className="text-xs">正在补查{labels[running]}…</p>}
         {problem && <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">{problem}</p>}
       </div>
     </details>

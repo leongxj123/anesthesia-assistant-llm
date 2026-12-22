@@ -2,7 +2,8 @@ import { formatMetasoScholarsContent, METASO_SCOPE_INFO, normalizeMetasoScopes }
 import { METASO_BUDGET_MS, searchMetasoScope, type MetasoScopeResult } from '@/lib/metaso-upstream';
 import type { Citation, MetasoScope } from '@/lib/types';
 
-export const runtime = 'edge';
+export const runtime = 'nodejs';
+export const maxDuration = 30;
 
 /**
  * Extract multi-query search dimensions from patient info for consultation mode.

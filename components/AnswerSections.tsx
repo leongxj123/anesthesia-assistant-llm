@@ -115,6 +115,9 @@ export function AnswerSections({ node, children, ...props }: ComponentProps<'sec
   return (
     <section ref={root} {...props}>
       <nav className="answer-guide" aria-label="回答章节">
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <path d="M7 5h10M7 10h10M7 15h10M3 5h.3M3 10h.3M3 15h.3" />
+        </svg>
         <select
           aria-label="跳转到章节"
           value=""
@@ -123,11 +126,13 @@ export function AnswerSections({ node, children, ...props }: ComponentProps<'sec
           <option value="" disabled>章节目录（{titles.length}）</option>
           {titles.map((title, index) => <option key={index} value={index}>{title}</option>)}
         </select>
-        <button type="button" onClick={() => chapters()?.forEach((chapter) => { chapter.open = true; })}>全部展开</button>
-        <button type="button" onClick={() => {
+        <button type="button" aria-label="全部展开" onClick={() => chapters()?.forEach((chapter) => { chapter.open = true; })}>
+          <span>全部</span>展开
+        </button>
+        <button type="button" aria-label="全部收起" onClick={() => {
           chapters()?.forEach((chapter) => { chapter.open = false; });
           root.current?.scrollIntoView({ block: 'nearest' });
-        }}>全部收起</button>
+        }}><span>全部</span>收起</button>
       </nav>
       {children}
     </section>

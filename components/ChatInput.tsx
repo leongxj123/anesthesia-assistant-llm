@@ -6,6 +6,7 @@ import {
   useCallback,
   useLayoutEffect,
   useEffect,
+  type ReactNode,
   KeyboardEvent,
   ChangeEvent,
   DragEvent,
@@ -54,6 +55,11 @@ interface ChatInputProps {
   onPendingChange?: (pending: boolean) => void;
   formPrompt?: string;
   fileInputId?: string;
+  landing?: boolean;
+  streaming: boolean;
+  patientTool?: ReactNode;
+  sourceTool?: ReactNode;
+  jumpTool?: ReactNode;
 }
 
 /** 过短录音几乎无法识别，直接拦截避免白跑一次请求 */
@@ -106,7 +112,7 @@ export default function ChatInput({
   onDraftFilesChange,
   onPendingChange,
   formPrompt,
-  fileInputId,
+  fileInputId, landing, streaming, patientTool, sourceTool, jumpTool,
 }: ChatInputProps) {
   const [value, setValue] = useState(editingContent ?? initialDraft ?? '');
   const [files, setFiles] = useState<Attachment[]>(() => editingContent == null ? initialDraftFiles ?? [] : []);
@@ -729,15 +735,8 @@ export default function ChatInput({
         </div>
       )}
 
-      <div
-        className={`flex min-w-0 items-end gap-0.5 rounded-2xl border bg-white p-1 shadow-sm sm:gap-1 sm:px-2 sm:py-1.5 focus-within:ring-1 dark:bg-slate-800 ${
-          voicePhase === 'recording'
-            ? 'border-red-300 focus-within:border-red-400 focus-within:ring-red-200 dark:border-red-700'
-            : dragOver
-              ? 'border-blue-400 focus-within:border-blue-400 focus-within:ring-blue-300 dark:border-blue-500'
-              : 'border-slate-200 focus-within:border-slate-400 focus-within:ring-slate-300 dark:border-slate-600 dark:focus-within:border-slate-500'
-        }`}
-      >
+      <div className="clinical-editor" data-drag={dragOver || undefined}
+        data-recording={voicePhase === 'recording' || undefined} data-streaming={streaming || undefined}>
         <input
           ref={fileInputRef}
           id={fileInputId}
@@ -748,24 +747,6 @@ export default function ChatInput({
           onChange={handleFileChange}
           className="hidden"
         />
-
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={disabled || extracting || voiceBusy || files.length >= MAX_ATTACHMENTS}
-          className="flex size-11 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50 dark:hover:bg-slate-700"
-          aria-label="添加附件（可多选图片）"
-          title="可多选：病历 PDF / 检验单图片（传错可删）"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-5 w-5">
-            <path
-              fillRule="evenodd"
-              d="M15.621 4.379a3.5 3.5 0 0 0-4.95 0l-6.5 6.5a2.25 2.25 0 1 0 3.182 3.182l5.25-5.25a.75.75 0 0 1 1.06 1.06l-5.25 5.25a3.75 3.75 0 1 1-5.303-5.303l6.5-6.5a5 5 0 0 1 7.071 7.071l-6.5 6.5a3.25 3.25 0 0 1-4.596-4.596l5.25-5.25a.75.75 0 0 1 1.06 1.06l-5.25 5.25a1.75 1.75 0 0 0 2.475 2.475l6.5-6.5a3.5 3.5 0 0 0 0-4.95Z"
-              clipRule="evenodd"
-            />
-          </svg>
-        </button>
-
         <textarea
           ref={textareaRef}
           aria-label="输入问题"
@@ -784,75 +765,101 @@ export default function ChatInput({
           }
           disabled={disabled || voicePhase === 'transcribing'}
           rows={1}
-          className="max-h-[168px] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2.5 text-base leading-6 md:pointer-fine:text-sm text-slate-800 outline-none placeholder:text-slate-400 disabled:opacity-50 dark:text-slate-200 dark:placeholder:text-slate-500"
+          className="block w-full min-w-0 resize-none bg-transparent text-base leading-6 outline-none disabled:opacity-60"
         />
-
-        <button
-          type="button"
-          onClick={toggleVoice}
-          disabled={disabled || extracting}
-          className={`relative flex size-11 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-50 ${
-            voicePhase === 'recording'
-              ? 'bg-red-600 text-white hover:bg-red-700'
-              : voicePhase === 'transcribing'
-                ? 'bg-blue-100 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
-                : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700'
-          }`}
-          aria-label={
-            voicePhase === 'recording'
-              ? '结束录音并识别'
-              : voicePhase === 'transcribing'
-                ? '取消识别'
-                : voicePhase === 'requesting' ? '取消麦克风授权请求' : '语音输入'
-          }
-          title={
-            voicePhase === 'recording'
-              ? '结束录音并识别'
-              : voicePhase === 'transcribing'
-                ? '取消识别'
-                : voicePhase === 'requesting' ? '取消麦克风授权请求' : `语音输入（最长 ${ASR_MAX_DURATION_SEC} 秒）`
-          }
-        >
-          {voicePhase === 'transcribing' || voicePhase === 'requesting' ? (
-            <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-          ) : voicePhase === 'recording' ? (
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
-              <path d="M5.25 4.5A1.75 1.75 0 0 0 3.5 6.25v7.5c0 .966.784 1.75 1.75 1.75h7.5A1.75 1.75 0 0 0 14.5 13.75v-7.5A1.75 1.75 0 0 0 12.75 4.5h-7.5Z" />
-            </svg>
-          ) : (
+        <div className="composer-tools">
+          {patientTool}
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={disabled || extracting || voiceBusy || files.length >= MAX_ATTACHMENTS}
+            className="editor-attach disabled:opacity-50"
+            aria-label="上传报告或图片"
+            title="可多选：病历 PDF / 检验单图片（传错可删）"
+          >
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-5 w-5">
-              <path d="M7 4a3 3 0 0 1 6 0v6a3 3 0 1 1-6 0V4Z" />
-              <path d="M5.5 9.643a.75.75 0 0 0-1.5 0V10a6 6 0 0 0 5.25 5.954V17.5h-1.5a.75.75 0 0 0 0 1.5h4.5a.75.75 0 0 0 0-1.5h-1.5v-1.546A6 6 0 0 0 16 10v-.357a.75.75 0 0 0-1.5 0V10a4.5 4.5 0 0 1-9 0v-.357Z" />
+              <path
+                fillRule="evenodd"
+                d="M15.621 4.379a3.5 3.5 0 0 0-4.95 0l-6.5 6.5a2.25 2.25 0 1 0 3.182 3.182l5.25-5.25a.75.75 0 0 1 1.06 1.06l-5.25 5.25a3.75 3.75 0 1 1-5.303-5.303l6.5-6.5a5 5 0 0 1 7.071 7.071l-6.5 6.5a3.25 3.25 0 0 1-4.596-4.596l5.25-5.25a.75.75 0 0 1 1.06 1.06l-5.25 5.25a1.75 1.75 0 0 0 2.475 2.475l6.5-6.5a3.5 3.5 0 0 0 0-4.95Z"
+                clipRule="evenodd"
+              />
             </svg>
-          )}
-        </button>
+            <span>上传报告</span>
+          </button>
+          {sourceTool}
+          <div className="editor-end">
+            {jumpTool}
+            {!streaming && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleVoice}
+                  disabled={disabled || extracting}
+                  className={`editor-voice relative flex size-11 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-50 ${
+                    voicePhase === 'recording'
+                      ? 'bg-red-600 text-white hover:bg-red-700'
+                      : voicePhase === 'transcribing'
+                        ? 'bg-blue-100 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                        : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700'
+                  }`}
+                  aria-label={
+                    voicePhase === 'recording'
+                      ? '结束录音并识别'
+                      : voicePhase === 'transcribing'
+                        ? '取消识别'
+                        : voicePhase === 'requesting' ? '取消麦克风授权请求' : '语音输入'
+                  }
+                  title={
+                    voicePhase === 'recording'
+                      ? '结束录音并识别'
+                      : voicePhase === 'transcribing'
+                        ? '取消识别'
+                        : voicePhase === 'requesting' ? '取消麦克风授权请求' : `语音输入（最长 ${ASR_MAX_DURATION_SEC} 秒）`
+                  }
+                >
+                  {voicePhase === 'transcribing' || voicePhase === 'requesting' ? (
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                  ) : voicePhase === 'recording' ? (
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                      <path d="M5.25 4.5A1.75 1.75 0 0 0 3.5 6.25v7.5c0 .966.784 1.75 1.75 1.75h7.5A1.75 1.75 0 0 0 14.5 13.75v-7.5A1.75 1.75 0 0 0 12.75 4.5h-7.5Z" />
+                    </svg>
+                  ) : (
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-5 w-5">
+                      <path d="M7 4a3 3 0 0 1 6 0v6a3 3 0 1 1-6 0V4Z" />
+                      <path d="M5.5 9.643a.75.75 0 0 0-1.5 0V10a6 6 0 0 0 5.25 5.954V17.5h-1.5a.75.75 0 0 0 0 1.5h4.5a.75.75 0 0 0 0-1.5h-1.5v-1.546A6 6 0 0 0 16 10v-.357a.75.75 0 0 0-1.5 0V10a4.5 4.5 0 0 1-9 0v-.357Z" />
+                    </svg>
+                  )}
+                </button>
 
-        <button
-          type="button"
-          onClick={handleSend}
-          disabled={!canSend}
-          className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white transition-colors hover:bg-blue-700 disabled:bg-slate-300"
-          aria-label={formOnly ? '发送患者资料' : '发送'}
-          title={formOnly ? '发送患者资料' : '发送'}
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
-            <path d="M3.105 3.105a.75.75 0 0 1 .814-.18l13.5 5.25a.75.75 0 0 1 0 1.394l-13.5 5.25a.75.75 0 0 1-1.012-.884L4.69 10 2.907 5.265a.75.75 0 0 1 .198-.684Z" />
-            <path d="M5.25 10.25h8v-.5h-8v.5Z" />
-          </svg>
-        </button>
+                <button
+                  type="button"
+                  onClick={handleSend}
+                  disabled={!canSend}
+                  className="editor-send"
+                  aria-label={formOnly ? '发送患者资料' : '发送'}
+                  title={formOnly ? '发送患者资料' : '发送'}
+                >
+                  <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 20V4M5 11l7-7 7 7" />
+                  </svg>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
       </div>
-      <p className="composer-hint px-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-        {formOnly ? (
-          <span>已填患者资料，可直接发送或补充问题。</span>
-        ) : (
-          <>
-            <span className="md:hidden md:pointer-coarse:inline">回车换行，点箭头发送 · 请先脱敏</span>
-            <span className="hidden md:pointer-fine:inline">
-              Enter 发送 · Shift+Enter 换行 · TXT ≤2 MB、PDF ≤15 MB、图片 ≤8 MB，最多 {MAX_ATTACHMENTS} 个 · 请先脱敏
-            </span>
-          </>
-        )}
-      </p>
+      {!streaming && (
+        <p className="composer-hint">
+          {formOnly ? (
+            <span>已填患者资料，可直接发送或补充问题。</span>
+          ) : (
+            <>
+              <span className="hint-files">{landing ? <>支持 PDF、图片和 TXT，最多 {MAX_ATTACHMENTS} 个附件</> : '请先脱敏，生成内容需由医师核对'}</span>
+              <span className="hint-keys">Enter 发送 · Shift + Enter 换行</span>
+            </>
+          )}
+        </p>
+      )}
     </div>
   );
 }

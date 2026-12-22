@@ -21,7 +21,7 @@ import {
 } from '@/lib/fact-check-display';
 import { prepareFactCheckView, type FactCheckIssue } from '@/lib/reply-fact-check';
 import { summarizeEvidence } from '@/lib/evidence-summary';
-import { isPageReadNotice, retrievalNotices } from '@/lib/source-report';
+import { retrievalFeedback } from '@/lib/source-report';
 import type { Components, ExtraProps } from 'react-markdown';
 import { AnswerSections, ScrollableTable, sectionizeAnswer } from '@/components/AnswerSections';
 import SourcePreviewModal, { type SourcePreviewState } from '@/components/SourcePreviewModal';
@@ -150,17 +150,17 @@ function CitationItem({ citation, refNumber }: { citation: Citation; refNumber?:
   const isDeepseek = citation.source === 'deepseek';
 
   return (
-    <li className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-300">
-      {refNumber && <span className="mt-px shrink-0 text-slate-600 dark:text-slate-400">[{refNumber}]</span>}
+    <li className="flex items-start gap-2.5 py-3 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
+      {refNumber && <span className="shrink-0 font-medium tabular-nums text-[var(--answer-link)]">[{refNumber}]</span>}
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="space-x-1.5">
           {isPubMed && (
-            <span className="inline-flex shrink-0 items-center rounded bg-blue-100 px-1.5 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/50 dark:text-blue-300">
+            <span className="inline-block rounded-md bg-blue-50 px-1.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-900/50 dark:text-blue-300">
               PubMed
             </span>
           )}
           {isMetaso && (
-            <span className="inline-flex shrink-0 items-center rounded bg-purple-100 px-1.5 py-0.5 text-xs font-semibold text-purple-700 dark:bg-purple-900/50 dark:text-purple-300">
+            <span className="inline-block rounded-md bg-teal-50 px-1.5 py-0.5 text-xs font-medium text-teal-800 dark:bg-teal-900/50 dark:text-teal-300">
               {citation.metasoScope === 'document'
                 ? '秘塔文库'
                 : citation.metasoScope === 'image'
@@ -171,7 +171,7 @@ function CitationItem({ citation, refNumber }: { citation: Citation; refNumber?:
             </span>
           )}
           {isDeepseek && (
-            <span className="inline-flex shrink-0 items-center rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300">
+            <span className="inline-block rounded-md bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
               DeepSeek联网
             </span>
           )}
@@ -179,12 +179,12 @@ function CitationItem({ citation, refNumber }: { citation: Citation; refNumber?:
             href={citation.link}
             target="_blank"
             rel="noopener noreferrer"
-            className="underline decoration-slate-300 hover:text-blue-600 hover:decoration-blue-400 dark:decoration-slate-600 dark:hover:text-blue-400 break-all"
+            className="font-medium text-[var(--answer-title)] underline decoration-slate-300 underline-offset-4 hover:text-[var(--answer-link)] hover:decoration-blue-400 dark:decoration-slate-600"
           >
             {citation.pdfTitle || citation.title}
           </a>
         </div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-600 dark:text-slate-400">
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-relaxed text-[var(--answer-muted)]">
           {refNumber && <span>{citationProvenance(citation)}</span>}
           {citation.authors && citation.authors.length > 0 && (
             <span>{citationAuthors(citation, 3)}</span>
@@ -197,13 +197,13 @@ function CitationItem({ citation, refNumber }: { citation: Citation; refNumber?:
         </div>
         {refNumber && (citation.abstract || (!citation.excerptOmitted && citation.snippet) ? (
           <details className="mt-1">
-            <summary className="min-h-11 cursor-pointer py-2 text-blue-700 dark:text-blue-300">
+            <summary className="answer-disclosure font-medium text-[var(--answer-link)]">
               {citation.abstract ? '查看摘要' : '查看检索摘录'}
             </summary>
             {!citation.abstract && (
               <p className="text-xs text-amber-900 dark:text-amber-200">检索摘录可能有识别错误，请以原文为准。</p>
             )}
-            <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed">{citation.abstract || citation.snippet}</p>
+            <p className="mt-1 whitespace-pre-wrap border-l-2 border-[var(--answer-line)] pl-3 leading-7">{citation.abstract || citation.snippet}</p>
           </details>
         ) : citation.pdfUrl && (citation.pdfStatus === 'read' || citation.pdfStatus === 'partial')
           ? <p className="mt-1 text-xs leading-relaxed">
@@ -234,23 +234,25 @@ function CitationsSection({ citations, heading = '参考文献', offset = 0, med
   if (totalCount === 0) return null;
 
   return (
-    <div className="mt-2 border-t border-slate-200 pt-2 dark:border-slate-700">
+    <div className="mt-2 border-t border-[var(--answer-line)] pt-1.5">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex min-h-11 flex-wrap items-center gap-x-1 gap-y-0.5 rounded-lg text-left text-sm font-medium text-slate-600 hover:text-blue-700 dark:text-slate-300 dark:hover:text-blue-300"
+        className="answer-disclosure rounded-lg text-sm font-semibold text-[var(--answer-title)] hover:text-[var(--answer-link)]"
       >
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : ''}`}>
-          <path d="M6.22 4.22a.75.75 0 0 1 1.06 0l3.25 3.25a.75.75 0 0 1 0 1.06l-3.25 3.25a.75.75 0 0 1-1.06-1.06L8.94 8 6.22 5.28a.75.75 0 0 1 0-1.06Z" />
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="size-[18px] shrink-0 text-[var(--answer-link)]">
+          <path d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14" />
         </svg>
-        {heading} ({totalCount})
-        {parts.length > 0 && (
-          <span className="ml-1 text-xs font-normal text-slate-600 dark:text-slate-400">{parts.join(' · ')}</span>
-        )}
+        <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+          <span>{heading} ({totalCount})</span>
+          {parts.length > 0 && (
+            <span className="text-xs font-normal text-[var(--answer-muted)]">{parts.join(' · ')}</span>
+          )}
+        </span>
       </button>
       {open && (
-        <ul className="mt-2 space-y-2">
+        <ul className="divide-y divide-[var(--answer-line)]">
           {citations.map((c, idx) => (
             <CitationItem key={`${c.link || c.title}-${idx + 1}`} citation={c} refNumber={media ? undefined : offset + idx + 1} />
           ))}
@@ -338,7 +340,8 @@ export default function ChatMessage({ message: rawMessage, isStreaming, mode, st
     [isUser, onSourceClick, onFactCheckClick, message.factCheck?.issues, message.generation, message.evidenceChecks]
   );
   const conflicts = useMemo(() => summarizeEvidence(message.evidenceChecks || []).conflicts, [message.evidenceChecks]);
-  const warnings = retrievalNotices(message.retrievalWarnings).filter(text => !statusBar || !isPageReadNotice(text));
+  const { hint, details, alerts } = retrievalFeedback(message);
+  const warnings = statusBar || !hint ? alerts : [hint, ...alerts];
 
   return (
     <div className={`flex min-w-0 items-end gap-1.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
@@ -359,6 +362,17 @@ export default function ChatMessage({ message: rawMessage, isStreaming, mode, st
       )}
       <div className={`relative min-w-0 text-[15px] leading-relaxed sm:text-base ${isUser ? 'message-user max-w-[88%] rounded-2xl bg-blue-600 px-3.5 py-2.5 text-white sm:max-w-[85%] sm:px-4 sm:py-3' : 'message-answer w-full text-slate-800 dark:text-slate-100'}`}>
         {!isUser && statusBar}
+        {!isUser && !statusBar && (warnings.length > 0 || details.length > 0) && (
+          <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] leading-5 text-amber-900 [overflow-wrap:anywhere] dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+            {warnings.map(warning => <p key={warning}>{warning}</p>)}
+            {details.length > 0 && (
+              <details>
+                <summary className="answer-disclosure font-medium">检索详情</summary>
+                {details.map(text => <p key={text}>{text}</p>)}
+              </details>
+            )}
+          </div>
+        )}
         {/* Reasoning section */}
         {!isUser && message.reasoning && (
           <div className="mb-2">
@@ -448,7 +462,7 @@ export default function ChatMessage({ message: rawMessage, isStreaming, mode, st
             </div>
           </div>
         )}
-        {!isUser && warnings.length > 0 && (
+        {!isUser && statusBar && warnings.length > 0 && (
           <div className="mt-2 space-y-1 text-xs text-amber-800 dark:text-amber-300" role="status">
             {warnings.map((warning) => <p key={warning}>{warning}</p>)}
           </div>
@@ -458,8 +472,8 @@ export default function ChatMessage({ message: rawMessage, isStreaming, mode, st
         )}
         {!isUser && !isStreaming && message.factCheck && (
           <div className={message.factCheck.status === 'ok' && !message.factCheck.note
-            ? 'mt-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-            : 'mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'}>
+            ? 'mt-2 px-1 py-1.5 text-sm leading-relaxed text-[var(--answer-muted)]'
+            : 'mt-3 rounded-r-lg border-l-2 border-amber-400 bg-amber-50/60 px-3 py-2.5 text-sm leading-relaxed text-amber-900 dark:border-amber-600 dark:bg-amber-950/30 dark:text-amber-200'}>
             <p>{message.factCheck.status === 'incomplete' ? '复核未完成'
               : message.factCheck.status === 'revised' ? '复核发现待核对项，正文保留原稿'
               : aligned.citations?.length ? '正文复核未另列问题，引用仍需人工核对。'
@@ -467,12 +481,12 @@ export default function ChatMessage({ message: rawMessage, isStreaming, mode, st
             {message.factCheck.note && <p className="mt-1">{message.factCheck.note}</p>}
             {message.factCheck.issues?.length > 0 && (
               <details ref={reviewDetails} className="mt-1.5 scroll-mt-4">
-                <summary className="min-h-11 cursor-pointer py-3">查看全部 {message.factCheck.issues.length} 条复核意见</summary>
-                <ul className="mt-1.5 space-y-1">
+                <summary className="answer-disclosure font-medium">查看全部 {message.factCheck.issues.length} 条复核意见</summary>
+                <ul className="mt-1.5 space-y-2">
                   {message.factCheck.issues.map((issue, i) => (
                     <li key={i}>
                       <button type="button"
-                        className="min-h-11 w-full rounded-md border border-amber-200/80 bg-amber-50/80 px-2 py-1.5 text-left hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40"
+                        className="min-h-11 w-full rounded-lg border border-amber-200/80 bg-white px-3 py-2.5 text-left hover:border-amber-400 dark:border-amber-800 dark:bg-slate-900 dark:hover:border-amber-500"
                         onClick={() => onFactCheckClick(issue.quote || '', issue)}>
                         {issue.quote && <span className="mb-1.5 block border-l-2 border-amber-300 pl-2 text-slate-700 dark:text-slate-200">{issue.quote}</span>}
                         <span className="block font-medium">{issue.what}</span>

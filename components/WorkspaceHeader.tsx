@@ -53,19 +53,19 @@ export default function WorkspaceHeader(props: Props) {
   const tools = 'flex min-h-11 w-full items-center rounded-lg px-3 text-left text-sm hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800';
   const action = 'flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-xl px-2 text-sm font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800';
   return (
-    <header className="relative z-20 flex shrink-0 items-center justify-between gap-1 border-b border-slate-200/80 bg-white px-1.5 py-1 sm:px-4 sm:py-2 dark:border-slate-800 dark:bg-slate-900">
-      <div className="flex flex-1 items-center gap-3">
+    <header className="workspace-header relative z-20 flex shrink-0 items-center justify-between gap-1 border-b border-slate-200/80 bg-white px-1.5 py-1 sm:px-4 sm:py-2 dark:border-slate-800 dark:bg-slate-900">
+      <div className="header-start flex flex-1 items-center gap-3">
         <button type="button" onClick={props.toggleSidebar} aria-expanded={props.sidebarOpen} aria-label="历史对话" title="历史对话" className={action}>
-          <WorkspaceIcon name="history" /><span className="hidden min-[360px]:inline">历史</span>
+          <WorkspaceIcon name="history" /><span className="hidden min-[950px]:inline">历史记录</span>
         </button>
-        <div className="hidden items-center gap-2 md:flex">
+        <div className="brand-lockup order-first hidden items-center gap-2.5 md:flex">
           <BrandMark />
           <h1 className="text-base font-semibold tracking-tight">麻醉会诊助手</h1>
         </div>
       </div>
       <ModeToggle mode={props.mode} onChange={props.changeMode} disabled={props.streaming} />
       <div className="flex flex-1 items-center justify-end gap-0.5">
-        <button type="button" onClick={props.newChat} className={action} aria-label="新建对话" title="新建对话">
+        <button type="button" onClick={props.newChat} className={`new-conversation ${action}`} aria-label="新建对话" title="新建对话">
           <WorkspaceIcon name="new" /><span className="hidden sm:inline">新对话</span>
         </button>
         <div className="relative" ref={more} onKeyDown={(e) => {

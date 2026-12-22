@@ -1,5 +1,6 @@
 import { modelEndpoint } from '@/lib/model-endpoint';
-export const runtime = 'edge';
+export const runtime = 'nodejs';
+export const maxDuration = 30;
 
 /**
  * 非流式连通性探测：发一条极短 completion，供设置页「测试连接」使用。

@@ -23,7 +23,7 @@ function pageUrl(citation: Citation, check: EvidenceCheck) {
 function StatusLabel({ check }: { check: EvidenceCheck }) {
   const status = displayEvidenceStatus(check);
   return (
-    <span className={`inline-block rounded border px-1.5 py-0.5 text-xs font-semibold ${evidenceTone[status]}`}>
+    <span className={`inline-block rounded-md border px-1.5 py-0.5 text-xs font-medium ${evidenceTone[status]}`}>
       {evidenceLabels[status]}
     </span>
   );
@@ -36,7 +36,7 @@ export function EvidencePassage({ citation, check, showClaim }: {
 }) {
   const url = pageUrl(citation, check);
   return (
-    <div className="mt-3 space-y-1.5 border-t border-slate-200 pt-3 text-sm leading-relaxed dark:border-slate-700">
+    <div className="mt-3 space-y-2 border-t border-slate-200 pt-3 text-sm leading-relaxed [overflow-wrap:anywhere] dark:border-slate-700">
       {showClaim && <p className="whitespace-pre-wrap font-medium">{check.claim}</p>}
       <div className="flex flex-wrap items-center gap-1.5">
         <StatusLabel check={check} />
@@ -46,7 +46,7 @@ export function EvidencePassage({ citation, check, showClaim }: {
       </div>
       <p>{check.reason}</p>
       {check.quote && check.basis !== 'none' && (
-        <blockquote className="whitespace-pre-wrap rounded-r-md border-l-2 border-slate-400 bg-slate-50 p-2.5 dark:bg-slate-800">
+        <blockquote className="whitespace-pre-wrap rounded-r-lg border-l-2 border-teal-500 bg-slate-50 px-3 py-2.5 leading-7 dark:border-teal-400 dark:bg-slate-800">
           {check.quote}
         </blockquote>
       )}
@@ -72,17 +72,24 @@ export function EvidenceReview({ message, onOpen, auditing, onAudit }: {
   if (!hasCitations && !checks.length && !notices.length) return null;
   const { entries, summary, topics } = summarizeEvidence(checks);
   return (
-    <section aria-label="引用核对" className="mt-3 rounded-lg border border-slate-200 px-3 py-1.5 text-sm leading-relaxed dark:border-slate-700">
+    <section aria-label="引用核对" className="mt-5 rounded-xl border border-[var(--answer-line)] px-3 pt-1 pb-2 text-sm leading-relaxed sm:px-4">
       <div className="flex flex-wrap items-center justify-between gap-x-2">
-        <h3 className="py-1.5 font-semibold">引用核对</h3>
+        <h3 className="flex items-center gap-2 py-2 font-semibold text-[var(--answer-title)]">
+          <svg aria-hidden="true" className="size-[18px] text-teal-700 dark:text-teal-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 20H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v3M7 8h7M7 12h2" />
+            <circle cx="16" cy="15.5" r="4" />
+            <path d="m19 18.5 3 3" />
+          </svg>
+          引用核对
+        </h3>
         {onAudit && hasCitations && (
           <button type="button" onClick={() => onAudit(message.id)}
-            className="min-h-11 rounded-md px-1.5 text-sm font-medium text-blue-700 hover:underline dark:text-blue-300">
+            className="min-h-11 rounded-lg px-1.5 text-sm font-medium text-[var(--answer-link)] hover:underline hover:underline-offset-4">
             {auditing ? '取消核对' : checks.length ? '重新核对' : '核对引用'}
           </button>
         )}
       </div>
-      <div role="status" className="space-y-1 text-slate-700 dark:text-slate-200">
+      <div role="status" className="space-y-1 pb-1 text-slate-700 dark:text-slate-200">
         {auditing && <p>正在核对引用{checks.length ? '，下方保留上次结果' : ''}…</p>}
         {!auditing && !checks.length && hasCitations && <p>尚未逐条核对。文献编号仅标明引用来源，核对会联网读取材料并调用模型。</p>}
         {summary && !auditing && <p className={topics.length ? 'font-medium text-amber-900 dark:text-amber-200' : ''}>{summary}</p>}
@@ -91,26 +98,26 @@ export function EvidenceReview({ message, onOpen, auditing, onAudit }: {
         ))}
       </div>
       {checks.length > 0 && (
-        <details>
-          <summary className="min-h-11 cursor-pointer py-2.5 font-medium text-blue-700 dark:text-blue-300">
+        <details className="mt-1 border-t border-[var(--answer-line)]">
+          <summary className="answer-disclosure font-medium text-[var(--answer-link)]">
             查看 {checks.length} 处引用及依据
           </summary>
-          <p className="mb-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          <p className="mb-2 text-xs leading-relaxed text-[var(--answer-muted)]">
             同一句话的引用合并展示，重要提示排在前面。正文中带问号的文献仍需核实。点击文献可查看引句和适用条件。
           </p>
-          <ol className="divide-y divide-slate-200 dark:divide-slate-700">
+          <ol className="divide-y divide-[var(--answer-line)]">
             {entries.map(({ claim, items }, i) => (
-              <li key={i} className="space-y-1 py-3 [overflow-wrap:anywhere]">
-                <p className="px-1 font-medium">{claim || '未能定位正文表述'}</p>
+              <li key={i} className="space-y-2 py-3 [overflow-wrap:anywhere]">
+                <p className="font-medium text-[var(--answer-title)]">{claim || '未能定位正文表述'}</p>
                 {items.map((check, j) => (
                   <button key={j} type="button"
-                    className="block w-full rounded-md px-1 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800"
+                    className="block w-full rounded-lg bg-slate-50 px-2.5 py-2.5 text-left hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-slate-700"
                     onClick={() => onOpen({
                       ...classifySourceMarker('[参考文献 ' + check.ref + ']'), contextHint: check.claim,
                     })}>
                     <span className="flex flex-wrap items-center gap-1.5">
                       <StatusLabel check={check} />
-                      <span className="ml-auto text-xs font-medium text-blue-700 dark:text-blue-300">文献 {check.ref} ›</span>
+                      <span className="ml-auto text-xs font-medium text-[var(--answer-link)]">文献 {check.ref} ›</span>
                     </span>
                     <span className="mt-1 block text-slate-600 dark:text-slate-300">{check.reason}</span>
                   </button>

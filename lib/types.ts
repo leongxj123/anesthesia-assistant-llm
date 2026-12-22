@@ -67,6 +67,8 @@ export interface ChatMessage {
   retrievalWarnings?: string[];
   /** 初次检索的实际调用情况。手动补查结果不参与原文引用编号。 */
   retrieval?: SourceReport[];
+  /** 仅在初检实际切换到医学主题检索时保存。本地生成，无上游错误正文。 */
+  retrievalFallbackReason?: string;
   /** 该轮检索使用的表单背景，不含年龄、性别、检验和备注，不随其后编辑改变。 */
   searchContext?: string;
   /**
@@ -109,7 +111,7 @@ export interface SourceReport {
   source: LiteratureSource;
   status: 'unused' | 'failed' | 'partial' | 'done';
   count: number;
-  followUp?: { citations: Citation[]; partial: boolean };
+  followUp?: { citations: Citation[]; partial: boolean; fallbackReason?: string };
 }
 
 /** 来源权重（1–10）：相关度接近时优先高权重源 */

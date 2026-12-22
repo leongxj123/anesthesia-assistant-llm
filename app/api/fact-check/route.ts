@@ -1,7 +1,8 @@
 import { modelEndpoint } from '@/lib/model-endpoint';
 import { fetchSearchJson, searchErrorResponse } from '@/lib/search-request';
 
-export const runtime = 'edge';
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 /**
  * 非流式事实/数字复核。低温、禁止发明数值。

@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import ChatMessage from '@/components/ChatMessage';
 import ChatInput from '@/components/ChatInput';
 import WorkspaceHeader from '@/components/WorkspaceHeader';
-import WorkspaceWelcome from '@/components/WorkspaceWelcome';
+import WorkspaceWelcome, { WorkspaceIntro } from '@/components/WorkspaceWelcome';
 import RetrievalReport from '@/components/RetrievalReport';
 import { useWorkspaceViewport } from '@/components/useWorkspaceViewport';
 import type { DraftAttachment } from '@/components/ChatInput';
@@ -677,7 +677,7 @@ export default function Home() {
     : isStreaming
       ? '正在生成回复...'
       : mode === 'consultation'
-        ? '输入病例或问题…'
+        ? (hasMessages ? '补充病例或继续提问…' : '粘贴脱敏病例，或输入会诊问题…')
         : '输入麻醉问题…';
 
   const activeProvider = settings ? getActiveProvider(settings) : undefined;
@@ -695,7 +695,7 @@ export default function Home() {
         onClose={() => setSidebarOpen(false)}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col bg-slate-50 dark:bg-slate-950">
+      <div className="workspace-main flex min-w-0 flex-1 flex-col bg-slate-50 dark:bg-slate-950" data-landing={!hasMessages || undefined}>
         <WorkspaceHeader
           sidebarOpen={sidebarOpen} toggleSidebar={() => setSidebarOpen((open) => !open)}
           newChat={handleNewChat} mode={mode} changeMode={handleModeChange}
@@ -722,20 +722,10 @@ export default function Home() {
           </div>
         )}
 
-        {messages.length === 0 ? (
-          <WorkspaceWelcome
-            mode={mode}
-            onStart={() => {
-              if (mode === 'consultation') setFormOpen(true);
-              else document.querySelector<HTMLTextAreaElement>('.entry-area textarea')?.focus();
-            }}
-            onUpload={() => document.getElementById('chat-attachments')?.click()}
-            onSample={handleUseSample}
-          />
-        ) : (
+        {hasMessages && (
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div ref={chatContainerRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 sm:px-5 sm:py-6">
-              <div className="mx-auto max-w-3xl space-y-5">
+              <div className="workspace-column message-column space-y-6">
                 {messages.map((msg, index) => (
                   <ChatMessage
                     key={msg.id}
@@ -768,67 +758,77 @@ export default function Home() {
           </div>
         )}
 
-        <div className="composer border-t border-slate-200 bg-white px-3 pt-1 dark:border-slate-800 dark:bg-slate-900 sm:px-5 sm:pt-2">
-          <div className="mx-auto max-w-3xl">
-            <div className="composer-tools mb-1 flex items-center justify-between gap-1">
-              {(mode === 'consultation' || Boolean(patientInfoText)) && (
-                <PatientForm key={activeConvId ?? 'new'} open={formOpen} onOpenChange={setFormOpen}
-                  value={patientForm} onChange={(form) => {
-                    patientFormRef.current = form;
-                    setPatientForm(form);
-                  }} disabled={isStreaming} />
-              )}
-              {showJump && (
-                <button type="button" aria-label="回到底部" title="回到底部" onClick={() => {
-                  autoScrollRef.current = true;
-                  const el = chatContainerRef.current;
-                  if (el) el.scrollTop = el.scrollHeight;
-                  setShowJump(false);
-                }} className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-xl px-2 text-sm font-medium text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-slate-800">
-                  <svg aria-hidden viewBox="0 0 20 20" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M10 3v10m-4-4 4 4 4-4M4 17h12" />
-                  </svg>
-                  <span className="hidden sm:inline">回到底部</span>
-                </button>
-              )}
-              {isStreaming ? (
-                <button type="button" onClick={handleStop}
-                  className="ml-auto inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-3 text-sm font-medium text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950">
-                  <span className="size-2.5 rounded-sm bg-current" />停止生成
-                </button>
-              ) : (
-                <div className="ml-auto"><LiteratureSelector config={litConfig} onChange={updateLiterature} /></div>
-              )}
-            </div>
+        <div className={hasMessages ? 'composer' : 'workspace-welcome'}>
+          <div className="workspace-column">
+            {!hasMessages && <WorkspaceIntro mode={mode} />}
             <div className="entry-area">
-            <ChatInput
-              key={inputRevision}
-              fileInputId="chat-attachments"
-              formPrompt={mode === 'consultation' && patientInfoText && !editing
-                ? [patientForm.surgery.trim(), patientForm.diagnosis.trim(), '请根据本次填写的患者资料给出会诊意见。'].filter(Boolean).join('，')
-                : undefined}
-              initialDraft={editing ? undefined : initialDraft.text}
-              initialDraftFiles={editing ? undefined : initialDraft.files}
-              onDraftChange={(text) => { if (!editing) draftRef.current.text = text; }}
-              onDraftFilesChange={(files) => { if (!editing) draftRef.current.files = files; }}
-              onPendingChange={(pending) => { pendingRef.current = pending; }}
-              onSend={handleSend}
-              disabled={isStreaming || !settings}
-              placeholder={inputPlaceholder}
-              editingContent={editing?.content}
-              onCancelEdit={() => resetDraft(draftRef.current)}
-              seedContent={seedContent}
-              onSeedConsumed={() => setSeedContent(null)}
-              extractOptions={{
-                apiUrl: activeProvider?.apiUrl,
-                apiKey: activeProvider?.apiKey,
-                model: VISION_MODEL,
-              }}
-              asrOptions={{
-                apiKey: getDeepSeekToolKey(activeProvider),
-              }}
-            />
+              <ChatInput
+                key={inputRevision}
+                landing={!hasMessages}
+                streaming={isStreaming}
+                patientTool={(mode === 'consultation' || Boolean(patientInfoText)) && (
+                  <PatientForm key={activeConvId ?? 'new'} open={formOpen} onOpenChange={setFormOpen}
+                    value={patientForm} onChange={(form) => {
+                      patientFormRef.current = form;
+                      setPatientForm(form);
+                    }} disabled={isStreaming} />
+                )}
+                jumpTool={showJump && (
+                  <button type="button" aria-label="回到底部" title="回到底部" onClick={() => {
+                    autoScrollRef.current = true;
+                    const el = chatContainerRef.current;
+                    if (el) el.scrollTop = el.scrollHeight;
+                    setShowJump(false);
+                  }} className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-xl px-2 text-sm font-medium text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-slate-800">
+                    <svg aria-hidden viewBox="0 0 20 20" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M10 3v10m-4-4 4 4 4-4M4 17h12" />
+                    </svg>
+                    <span className="hidden sm:inline">回到底部</span>
+                  </button>
+                )}
+                sourceTool={isStreaming ? (
+                  <button type="button" onClick={handleStop}
+                    className="ml-auto inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-3 text-sm font-medium text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950">
+                    <span className="size-2.5 rounded-sm bg-current" />停止生成
+                  </button>
+                ) : (
+                  <LiteratureSelector config={litConfig} onChange={updateLiterature} />
+                )}
+                fileInputId="chat-attachments"
+                formPrompt={mode === 'consultation' && patientInfoText && !editing
+                  ? [patientForm.surgery.trim(), patientForm.diagnosis.trim(), '请根据本次填写的患者资料给出会诊意见。'].filter(Boolean).join('，')
+                  : undefined}
+                initialDraft={editing ? undefined : initialDraft.text}
+                initialDraftFiles={editing ? undefined : initialDraft.files}
+                onDraftChange={(text) => { if (!editing) draftRef.current.text = text; }}
+                onDraftFilesChange={(files) => { if (!editing) draftRef.current.files = files; }}
+                onPendingChange={(pending) => { pendingRef.current = pending; }}
+                onSend={handleSend}
+                disabled={isStreaming || !settings}
+                placeholder={inputPlaceholder}
+                editingContent={editing?.content}
+                onCancelEdit={() => resetDraft(draftRef.current)}
+                seedContent={seedContent}
+                onSeedConsumed={() => setSeedContent(null)}
+                extractOptions={{
+                  apiUrl: activeProvider?.apiUrl,
+                  apiKey: activeProvider?.apiKey,
+                  model: VISION_MODEL,
+                }}
+                asrOptions={{
+                  apiKey: getDeepSeekToolKey(activeProvider),
+                }}
+              />
             </div>
+            {!hasMessages && <WorkspaceWelcome onSample={handleUseSample} />}
+            {!hasMessages && (
+              <p className="welcome-privacy">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden>
+                  <path d="M12 3 4 6v5c0 5 4 8.5 8 10 4-1.5 8-5 8-10V6zM8.5 11.5l2.5 2.6 4.7-5"/>
+                </svg>
+                请先移除患者身份信息，生成内容需由医师核对
+              </p>
+            )}
           </div>
         </div>
       </div>

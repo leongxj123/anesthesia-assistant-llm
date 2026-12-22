@@ -5,9 +5,12 @@ import {
   ToolTraceItem,
   buildSearchTools,
   executeToolCall,
+  type ToolCall,
   type ToolExecutor,
 } from './agent-tools';
 import { dedupeCitationsByUrl, isJunkCitation } from './citation-quality';
+import { topicSearchCalls } from './planning-fallback';
+import { explicitlyDeclinesSearch } from './query-intent';
 import { fetchSearchJson, SearchRequestError } from './search-request';
 import { Citation, LiteratureSource } from './types';
 
@@ -15,6 +18,8 @@ export type SearchAgentResult = {
   citations: Citation[];
   toolTrace: ToolTraceItem[];
   interruption?: string;
+  fallback?: boolean;
+  fallbackReason?: string;
 };
 
 type ProviderCreds = {
@@ -45,10 +50,7 @@ function roundExecutor(executor: ToolExecutor, signal?: AbortSignal): ToolExecut
   };
 }
 
-/**
- * DeepSeek Tool Calls 检索 Agent：规划 → 调工具 → 再规划，最多 maxRounds 轮
- */
-export async function runSearchAgent(options: {
+interface AgentOptions {
   userInput: string;
   /** 多轮追问时注入上文病例摘要，避免 Agent 只看到短句而跑偏 */
   conversationContext?: string;
@@ -57,15 +59,85 @@ export async function runSearchAgent(options: {
   executor: ToolExecutor;
   maxRounds?: number;
   onTrace?: (item: ToolTraceItem) => void;
-  onSearch?: (round: number, sources: string[]) => void;
+  onSearch?: (round: number, sources: string[], fallback?: boolean) => void;
+  onReconnect?: () => void;
   signal?: AbortSignal;
-}): Promise<SearchAgentResult> {
-  const { userInput, conversationContext, sources, provider, executor, onTrace, signal } = options;
+}
+
+/** 仅在首轮浏览器尚未收到响应就断开时重连，不能在部署端重试后再叠加一轮。 */
+async function reconnect(signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel);
+      resolve();
+    }, 600);
+    signal?.addEventListener('abort', cancel, { once: true });
+  });
+  signal?.throwIfAborted();
+}
+
+const channel: Record<string, string> = {
+  metaso_scholar_search: '秘塔', pubmed_search: 'PubMed',
+  deepseek_web_search: 'DeepSeek', deepseek_web_fetch: '网页正文',
+};
+
+/** 两种检索共用来源限制、实际工具调用、去重前过滤和进度回调。 */
+async function executeRound(options: AgentOptions, calls: ToolCall[], allowed: Set<string>, round: number, fallback = false) {
+  const { signal, executor, onTrace } = options;
+  signal?.throwIfAborted();
+  const current = roundExecutor(executor, signal);
+  options.onSearch?.(round, [...new Set(calls.flatMap(({ function: fn }) =>
+    allowed.has(fn.name) && channel[fn.name] ? [channel[fn.name]] : []))], fallback);
+  signal?.throwIfAborted();
+  const results = await Promise.all(calls.map((call) => {
+    if (allowed.has(call.function.name)) return executeToolCall(call, current);
+    return {
+      content: JSON.stringify({ error: '该工具未启用，请仅使用本轮提供的检索工具' }),
+      citations: [],
+      trace: { name: call.function.name, args: {}, ok: false, summary: '已跳过未启用的检索工具' },
+    };
+  }));
+  signal?.throwIfAborted();
+  const toolTrace = results.map(result => result.trace);
+  for (const item of toolTrace) {
+    signal?.throwIfAborted();
+    onTrace?.(item);
+  }
+  signal?.throwIfAborted();
+  const citations = results.flatMap(result => result.citations.filter(item => item.link && !isJunkCitation(item)));
+  return { results, citations, toolTrace };
+}
+
+/** 规划服务临时不可用时，按本轮选定的来源各执行一次固定医学主题检索。 */
+export async function runTopicSearch(options: AgentOptions, fallbackReason?: string): Promise<SearchAgentResult> {
+  const { signal, sources, userInput, conversationContext } = options;
+  signal?.throwIfAborted();
+  const allowed = new Set(buildSearchTools(sources).map(tool => tool.function.name));
+  if (!allowed.size || explicitlyDeclinesSearch(userInput)) return { citations: [], toolTrace: [] };
+  const calls = topicSearchCalls(userInput, conversationContext || '', sources);
+  if (!calls.length) throw new SearchToolError((fallbackReason || '检索规划暂时不可用') + '，未能识别医学主题。请在问题中写明疾病、手术或药物名称后重试');
+  const result = await executeRound(options, calls, allowed, 1, true);
+  signal?.throwIfAborted();
+  const citations = dedupeCitationsByUrl(result.citations);
+  const interruption = citations.length ? undefined : result.toolTrace.some(item => item.ok)
+    ? '已改用医学主题检索，未找到可用文献。'
+    : '已改用医学主题检索，所选来源均未能完成。请检查连接或稍后补查。';
+  return { citations, toolTrace: result.toolTrace, fallback: true, fallbackReason, interruption };
+}
+
+/** DeepSeek Tool Calls 检索 Agent：规划 → 调工具 → 再规划，最多 maxRounds 轮。 */
+export async function runSearchAgent(options: AgentOptions): Promise<SearchAgentResult> {
+  const { userInput, conversationContext, sources, provider, signal } = options;
   // 略增轮次：允许发现冲突后追加 search/fetch 复核
   const maxRounds = options.maxRounds ?? 5;
   const tools = buildSearchTools(sources);
 
-  if (tools.length === 0) {
+  if (tools.length === 0 || explicitlyDeclinesSearch(userInput)) {
     return { citations: [], toolTrace: [] };
   }
 
@@ -121,7 +193,7 @@ export async function runSearchAgent(options: {
     signal?.throwIfAborted();
     if (err instanceof Error && err.name === 'AbortError') throw err;
     const cause = err instanceof SearchRequestError
-      ? `HTTP ${err.status}，${err.message}`
+      ? (err.receivedHttp ? `HTTP ${err.status}，${err.message}` : err.message)
       : err instanceof SearchToolError ? err.message : '请求失败或响应格式异常';
     return `检索规划中断（${cause}）${candidates.length ? '，已保留前面取得的候选文献' : ''}`;
   };
@@ -130,9 +202,20 @@ export async function runSearchAgent(options: {
     signal?.throwIfAborted();
     let message: AssistantToolMessage;
     try {
-      message = await requestRound();
+      try {
+        message = await requestRound();
+      } catch (err) {
+        signal?.throwIfAborted();
+        if (round > 0 || !(err instanceof SearchRequestError) || err.receivedHttp || err.reason !== 'connection') throw err;
+        options.onReconnect?.();
+        await reconnect(signal);
+        message = await requestRound();
+      }
     } catch (err) {
       interruption = describeInterruption(err);
+      // fetchSearchJson 只从本地原因码表和 HTTP 数字构造摘要，不转存响应正文。
+      if (round === 0 && err instanceof SearchRequestError &&
+          (err.status === 408 || err.status === 429 || err.status >= 500)) return runTopicSearch(options, interruption);
       if (!toolTrace.length) throw new SearchToolError(interruption);
       break;
     }
@@ -148,33 +231,15 @@ export async function runSearchAgent(options: {
     });
 
     // 各来源仍可并行，按原始 tool_calls 顺序逐一回写，包括合并的重复查询。
-    const current = roundExecutor(executor, signal);
-    const channel: Record<string, string> = {
-      metaso_scholar_search: '秘塔', pubmed_search: 'PubMed',
-      deepseek_web_search: 'DeepSeek', deepseek_web_fetch: '网页正文',
-    };
-    options.onSearch?.(round + 1, [...new Set(toolCalls.flatMap(({ function: fn }) =>
-      allowed.has(fn.name) && channel[fn.name] ? [channel[fn.name]] : []))]);
-    // 即使模型返回了未启用的工具，也只能回写失败。保留 ID 以便后续规划继续。
-    const results = await Promise.all(toolCalls.map((call) => {
-      if (allowed.has(call.function.name)) return executeToolCall(call, current);
-      return {
-        content: JSON.stringify({ error: '该工具未启用，请仅使用本轮提供的检索工具' }),
-        citations: [],
-        trace: { name: call.function.name, args: {}, ok: false, summary: '已跳过未启用的检索工具' },
-      };
-    }));
-    signal?.throwIfAborted();
+    const batch = await executeRound(options, toolCalls, allowed, round + 1);
+    toolTrace.push(...batch.toolTrace);
+    candidates.push(...batch.citations);
     for (let i = 0; i < toolCalls.length; i++) {
       const call = toolCalls[i];
-      const result = results[i];
-      toolTrace.push(result.trace);
-      onTrace?.(result.trace);
-      candidates.push(...result.citations.filter((item) => item.link && !isJunkCitation(item)));
       messages.push({
         role: 'tool',
         tool_call_id: call.id,
-        content: result.content,
+        content: batch.results[i].content,
       });
     }
   }

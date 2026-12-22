@@ -1,5 +1,6 @@
 import { modelEndpoint } from '@/lib/model-endpoint';
-export const runtime = 'edge';
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 import { sanitizeOcrText } from '@/lib/ocr-sanitize';
 import { fetchSearchJson, searchErrorResponse } from '@/lib/search-request';

@@ -1,7 +1,7 @@
 /** 听诊器品牌标：避免与「新建」加号混淆 */
 export default function BrandMark({
   className = 'h-8 w-8',
-  iconClassName = 'h-4 w-4',
+  iconClassName = 'size-[22px]',
 }: {
   className?: string;
   iconClassName?: string;
@@ -22,11 +22,8 @@ export default function BrandMark({
         strokeLinejoin="round"
         className={iconClassName}
       >
-        <path d="M6 3v8a6 6 0 0 0 12 0V3" />
-        <path d="M6 3h2.5a1.5 1.5 0 0 1 0 3H6" />
-        <path d="M18 3h-2.5a1.5 1.5 0 0 0 0 3H18" />
-        <circle cx="18" cy="19" r="2" />
-        <path d="M18 15a4 4 0 0 0-4-4h-1" />
+        <path d="M6 3H4a1 1 0 0 0-1 1v4a5.5 5.5 0 0 0 11 0V4a1 1 0 0 0-1-1h-2M6 2v2m5-2v2M8.5 13.5v1.8a5.2 5.2 0 0 0 10.4 0V13" />
+        <circle cx="18.9" cy="10.5" r="2.5" />
       </svg>
     </div>
   );

@@ -97,9 +97,13 @@ export async function runReply(options: ReplyOptions): Promise<void> {
     const result = await runSearchAgent({
       userInput: planningInput(input), conversationContext: context, sources: config.sources,
       provider, executor, maxRounds: initial ? 5 : 3, signal,
-      onSearch(round, channels) {
+      onReconnect() {
+        if (!signal.aborted) onStep(initial ? 'planning' : 'gapsearch', 'active', '连接中断，正在重新连接');
+      },
+      onSearch(round, channels, fallback) {
         if (signal.aborted) return;
-        const detail = [`第 ${round} 轮`, channels.join('、')].filter(Boolean).join(' · ');
+        if (fallback && initial) onStep('planning', 'done', '已切换到医学主题检索');
+        const detail = [fallback ? '按医学主题检索' : `第 ${round} 轮`, channels.join('、')].filter(Boolean).join(' · ');
         onStep(initial ? 'searching' : 'gapsearch', 'active', detail);
       },
       onTrace(item) {
@@ -114,9 +118,11 @@ export async function runReply(options: ReplyOptions): Promise<void> {
     if (result.interruption) { partial = true; notice(result.interruption); }
     if (initial) {
       publish({ ...current, retrieval: sourceReport(config.sources, result.toolTrace, result.citations),
+        retrievalFallbackReason: result.fallbackReason,
         searchContext: clinicalContext.trim().slice(0, 900) || undefined });
-      onStep('planning', 'done');
-      onStep('searching', partial ? 'warning' : 'done', `${result.citations.length} 条候选`);
+      if (!result.fallback) onStep('planning', 'done');
+      onStep('searching', partial || !result.citations.length ? 'warning' : 'done',
+        result.citations.length ? `${result.citations.length} 条候选` : '未取得可用文献');
       onStep('filtering', 'active');
     }
     const { papers, media } = splitEvidence(result.citations);
@@ -159,7 +165,8 @@ export async function runReply(options: ReplyOptions): Promise<void> {
     candidates = continuing ? loaded.citations : preferOriginals(
       dedupeCitationsByUrl(loaded.citations.filter(c => c.pdfStatus !== 'mismatch')), documents);
     publish({ ...current, citations: candidates.length ? candidates : undefined });
-    onStep('filtering', 'done', '保留 ' + candidates.length + ' 篇');
+    onStep('filtering', candidates.length ? 'done' : 'warning', '保留 ' + candidates.length + ' 篇');
+    if (!candidates.length) notice('本轮未取得可用于正文的相关文献，回答未获联网文献支持。');
     if (loaded.citations.some(c => c.pdfStatus === 'mismatch')) notice('有 PDF 与题录标识冲突，已从写作依据中排除。');
   }
   onStep('generating', 'active', continuing ? '正在续写上次回复' : '正在等待模型回复');
@@ -218,6 +225,9 @@ export async function runReply(options: ReplyOptions): Promise<void> {
   }
 
   const draft = completeDraft(current, candidates, check, autoAudit);
+  if (current.retrieval?.length && candidates.length && !draft.citations?.length) {
+    warnings.add('本条回复未引用联网文献，请核对关键结论。');
+  }
   publish(draft);
   onStep('generating', 'done');
   if (!check) return;

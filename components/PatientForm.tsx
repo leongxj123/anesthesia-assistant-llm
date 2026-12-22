@@ -85,7 +85,7 @@ export default function PatientForm({ value, onChange, disabled, open, onOpenCha
         aria-haspopup="dialog"
         aria-expanded={expanded}
         aria-label={count ? `患者资料，已填 ${count} 项` : '填写患者资料'}
-        className={`inline-flex min-h-11 min-w-0 shrink-0 items-center gap-1.5 rounded-xl px-2 text-sm font-medium transition-colors ${
+        className={`patient-trigger inline-flex min-h-11 min-w-0 shrink-0 items-center gap-1.5 rounded-xl px-2 text-sm font-medium transition-colors ${
           count
             ? 'bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300'
             : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -96,11 +96,9 @@ export default function PatientForm({ value, onChange, disabled, open, onOpenCha
           <rect x="8" y="2.5" width="8" height="4" rx="1.5" className="fill-white dark:fill-slate-900" />
           <path strokeLinecap="round" d="M8 11h8m-8 4h5" />
         </svg>
-        患者资料
-        {count > 0 ? (
+        <span className="patient-caption">患者资料</span>
+        {count > 0 && (
           <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-blue-600 px-1.5 text-xs leading-5 text-white">{count}</span>
-        ) : (
-          <svg className="size-3.5" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M3 8h10M8 3v10" /></svg>
         )}
       </button>
       {expanded && (

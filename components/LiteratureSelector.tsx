@@ -48,19 +48,20 @@ export default function LiteratureSelector({ config, onChange }: LiteratureSelec
         type="button"
         onClick={() => setOpen(true)}
         aria-expanded={open}
+        data-enabled={enabled}
         aria-haspopup="dialog"
         aria-label={`联网检索${enabled ? '已开启' : '已关闭'}，已选 ${sources.length} 个来源`}
         title={enabled ? SOURCES.filter((s) => sources.includes(s.id)).map((s) => s.name).join('、') : '联网检索已关闭'}
-        className={`inline-flex min-h-10 max-w-[124px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-semibold transition-colors ${enabled
+        className={`source-trigger inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-semibold transition-colors ${enabled
           ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-200'
           : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'}`}
       >
         <svg aria-hidden="true" className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
           <circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" />
         </svg>
-        联网{enabled ? '开' : '关'}
-        <span className={`rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${enabled ? 'bg-blue-100 dark:bg-blue-900' : 'bg-slate-200 dark:bg-slate-700'}`}>
-          {sources.length} 源
+        <span className="source-caption">联网{enabled && <span>检索</span>}</span>
+        <span className={`source-count rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${enabled ? 'bg-blue-100 dark:bg-blue-900' : 'bg-slate-200 dark:bg-slate-700'}`}>
+          {enabled ? sources.length : '关'}
         </span>
       </button>
 
